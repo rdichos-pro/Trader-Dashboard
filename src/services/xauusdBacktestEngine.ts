@@ -21,6 +21,21 @@ export interface IndicatorBar {
   stochK: number;
   stochD: number;
   cci: number;
+  // Bollinger Bands (20,2) & Volume MA(20) Outlier SL strategy fields
+  upperBB?: number;
+  middleBB?: number;
+  lowerBB?: number;
+  isGreenCandle?: boolean;
+  touchedUpperBB?: boolean;
+  touchedLowerBB?: boolean;
+  tkAboveMidBB?: boolean;
+  tkBelowMidBB?: boolean;
+  volGreenAboveMA?: boolean;
+  volAboveMA?: boolean;
+  maxPrevGreenVol?: number;
+  maxPrevRedVol?: number;
+  isRedOutlierSL?: boolean;
+  isGreenOutlierSL?: boolean;
   // Ichimoku + Momentum Confluence Rules (Bullish / Buy)
   f1_tkCross: boolean;          // 1. Tenkan-sen >= Kijun-sen (Golden Cross)
   f2_priceAboveCloud: boolean;  // 2. Price (Close) > Cloud Top (Kumo Breakout)
@@ -1258,7 +1273,7 @@ export function getStrategyDefinitions(macroTimeframe: string = '30M', entryTime
   ];
 }
 
-export const STRATEGY_DEFINITIONS: StrategyDef[] = getStrategyDefinitions('30M', '1M');
+export const STRATEGY_DEFINITIONS: StrategyDef[] = getStrategyDefinitions('15M', '15M', true);
 
 /**
  * Runs backtest for a single strategy definition across the historical candle series
@@ -1277,43 +1292,39 @@ export function runSingleStrategyBacktest(
   ];
 
   let inPosition = false;
+  let positionDir: 'LONG' | 'SHORT' = 'LONG';
   let entryPrice = 0;
   let entryIndex = 0;
   let entryTime = '';
   let entryReason = '';
   let hasReversalCross = false;
   let reversalCrossBarClose = 0;
+  let maxTradeGreenVol = 0;
+  let maxTradeRedVol = 0;
 
   let currentEquity = initialCapital;
   let peakEquity = initialCapital;
   let maxDrawdownPct = 0;
 
-  // Sizing: 10 oz Gold per trade (or 1 contract)
-  const positionOunces = 10; // Legacy fixed XAUUSD sizing (used when positionSizingMode === 'FIXED_UNITS')
-  const spreadPerOz = 0.35; // typical spread & slippage ($0.35 on Gold)
-  const pctSlippageRate = 0.0005; // 0.05% each way, used only in PERCENT_OF_CAPITAL mode
+  const positionOunces = 10;
+  const spreadPerOz = 0.35;
+  const pctSlippageRate = 0.0005;
   let tradeQuantity = positionOunces;
 
-  // Align higher-timeframe macro bars with entry timestamps: at entry index i, find latest completed macro bar
   let pMacroIdx = 0;
-
+  const isNewBBVolStrategy = strat.id === 'strat-ichimoku-bb-vol-outlier';
   const isOneMin = strat.timeframeTag.includes('1M') || strat.timeframeTag.includes('1m');
+  const is15Min = strat.timeframeTag.includes('15M') || strat.timeframeTag.includes('15m');
   const isHourly = strat.timeframeTag.includes('1HR') || strat.timeframeTag.includes('1D');
-  const minutesPerBar = isOneMin ? 1 : isHourly ? 60 : 5;
+  const minutesPerBar = isOneMin ? 1 : is15Min ? 15 : isHourly ? 60 : 5;
 
   for (let i = 26; i < barsEntry.length - 1; i++) {
     const bEntry = barsEntry[i];
     const prevEntry = barsEntry[i - 1];
 
-    // Find macro bar matching timestamp
     while (pMacroIdx + 1 < barsMacro.length && barsMacro[pMacroIdx + 1].timestamp <= bEntry.timestamp) {
       pMacroIdx++;
     }
-    // pMacroIdx now points to the macro bar that STARTED at/before bEntry's timestamp —
-    // but that bar may still be in progress (not yet closed) at that exact moment. Using
-    // it directly is lookahead bias: it lets the backtest "see" that bar's full range
-    // (e.g. a full day's Tenkan/Kijun) before it would actually be known live. Step back
-    // one bar to the last one that's genuinely complete.
     const bMacro = pMacroIdx > 0 ? barsMacro[pMacroIdx - 1] : barsMacro[0];
     const prevMacro = pMacroIdx > 1 ? barsMacro[pMacroIdx - 2] : undefined;
 
@@ -1325,15 +1336,84 @@ export function runSingleStrategyBacktest(
     if (inPosition) {
       const currentPrice = bEntry.close;
 
-      // User directive: "the exit signal should be below the first closed bar after the reversal cross"
+      if (isNewBBVolStrategy) {
+        const volMA = bEntry.avgVolume20 ?? bEntry.volume;
+        const isGreen = bEntry.close >= bEntry.open;
+        let outlierSLHit = false;
+        let resolvedExitReason = '';
+
+        if (positionDir === 'LONG') {
+          if (!isGreen && bEntry.volume > volMA && bEntry.volume > Math.max(maxTradeGreenVol, bEntry.maxPrevGreenVol ?? 0)) {
+            outlierSLHit = true;
+            resolvedExitReason = `BUY SL: Red Vol Outlier (${Math.round(bEntry.volume).toLocaleString()} > MA20 & Green Vols)`;
+          } else if (isGreen && bEntry.volume > maxTradeGreenVol) {
+            maxTradeGreenVol = bEntry.volume;
+          }
+        } else {
+          if (isGreen && bEntry.volume > volMA && bEntry.volume > Math.max(maxTradeRedVol, bEntry.maxPrevRedVol ?? 0)) {
+            outlierSLHit = true;
+            resolvedExitReason = `SELL SL: Green Vol Outlier (${Math.round(bEntry.volume).toLocaleString()} > MA20 & Red Vols)`;
+          } else if (!isGreen && bEntry.volume > maxTradeRedVol) {
+            maxTradeRedVol = bEntry.volume;
+          }
+        }
+
+        if (outlierSLHit) {
+          const nextBar = barsEntry[i + 1] || bEntry;
+          const exitPrice = nextBar.open;
+          const grossPnl = positionDir === 'LONG'
+            ? (exitPrice - entryPrice) * tradeQuantity
+            : (entryPrice - exitPrice) * tradeQuantity;
+          const friction = positionSizingMode === 'PERCENT_OF_CAPITAL'
+            ? (entryPrice + exitPrice) * tradeQuantity * pctSlippageRate
+            : spreadPerOz * tradeQuantity * 2;
+          const netPnl = grossPnl - friction;
+          const pnlPct = Number((((positionDir === 'LONG' ? exitPrice - entryPrice : entryPrice - exitPrice) / entryPrice) * 100).toFixed(2));
+          const holdingBars = i - entryIndex;
+
+          currentEquity += netPnl;
+          if (currentEquity > peakEquity) peakEquity = currentEquity;
+          const drawdown = ((peakEquity - currentEquity) / peakEquity) * 100;
+          if (drawdown > maxDrawdownPct) maxDrawdownPct = drawdown;
+
+          trades.push({
+            id: `trade-${strat.id}-${trades.length + 1}`,
+            strategyId: strat.id,
+            entryIndex,
+            entryTime,
+            entryPrice: Number(entryPrice.toFixed(2)),
+            stopLossPrice: Number((positionDir === 'LONG' ? bEntry.low : bEntry.high).toFixed(2)),
+            targetPrice: Number((positionDir === 'LONG' ? (bEntry.upperBB ?? entryPrice) : (bEntry.lowerBB ?? entryPrice)).toFixed(2)),
+            quantity: tradeQuantity,
+            isRunning: false,
+            exitIndex: i,
+            exitTime: nextBar.time,
+            exitPrice: Number(exitPrice.toFixed(2)),
+            direction: positionDir,
+            pnlDollar: Number(netPnl.toFixed(2)),
+            pnlPct,
+            holdingBars,
+            holdingMinutes: holdingBars * minutesPerBar,
+            isWin: netPnl > 0,
+            entryReason,
+            exitReason: resolvedExitReason,
+          });
+
+          equityCurve.push({ time: nextBar.time, equity: Number(currentEquity.toFixed(2)) });
+          inPosition = false;
+          maxTradeGreenVol = 0;
+          maxTradeRedVol = 0;
+        }
+        continue;
+      }
+
       const isReversalNow = (bEntry.tenkan < bEntry.kijun && prevEntry && prevEntry.tenkan >= prevEntry.kijun) ||
         (bMacro && prevMacro && bMacro.tenkan < bMacro.kijun && prevMacro.tenkan >= prevMacro.kijun);
 
       if (isReversalNow && !hasReversalCross) {
         hasReversalCross = true;
-        reversalCrossBarClose = bEntry.close; // First closed bar after reversal cross
+        reversalCrossBarClose = bEntry.close;
       } else if (bEntry.tenkan >= bEntry.kijun && hasReversalCross && (!bMacro || bMacro.tenkan >= bMacro.kijun)) {
-        // Reversal cross recovered back into bullish state
         hasReversalCross = false;
         reversalCrossBarClose = 0;
       }
@@ -1351,7 +1431,7 @@ export function runSingleStrategyBacktest(
         const grossPnl = (exitPrice - entryPrice) * tradeQuantity;
         const friction = positionSizingMode === 'PERCENT_OF_CAPITAL'
           ? (entryPrice + exitPrice) * tradeQuantity * pctSlippageRate
-          : spreadPerOz * tradeQuantity * 2; // entry + exit spread
+          : spreadPerOz * tradeQuantity * 2;
         const netPnl = grossPnl - friction;
         const pnlPct = Number((((exitPrice - entryPrice) / entryPrice) * 100).toFixed(2));
         const holdingBars = i - entryIndex;
@@ -1410,17 +1490,40 @@ export function runSingleStrategyBacktest(
       }
     } 
     // 2. If not in position, check entry
+    else if (isNewBBVolStrategy) {
+      const nextBar = barsEntry[i + 1];
+      const isBuySignal = Boolean(bEntry.touchedUpperBB && bEntry.tkAboveMidBB && bEntry.volGreenAboveMA);
+      const isSellSignal = Boolean(bEntry.touchedLowerBB && bEntry.tkBelowMidBB && bEntry.volAboveMA);
+
+      if (nextBar && (isBuySignal || isSellSignal)) {
+        inPosition = true;
+        positionDir = isBuySignal ? 'LONG' : 'SHORT';
+        entryPrice = nextBar.open;
+        entryIndex = i + 1;
+        entryTime = nextBar.time;
+        entryReason = isBuySignal
+          ? `BUY (${strat.timeframeTag}): Bar touched Upper BB + T/K > Mid BB + Green Vol > MA(20)`
+          : `SELL (${strat.timeframeTag}): Bar touched Lower BB + T/K < Mid BB + Vol > MA(20)`;
+        maxTradeGreenVol = bEntry.isGreenCandle ? bEntry.volume : 0;
+        maxTradeRedVol = !bEntry.isGreenCandle ? bEntry.volume : 0;
+        hasReversalCross = false;
+        reversalCrossBarClose = 0;
+        tradeQuantity = positionSizingMode === 'PERCENT_OF_CAPITAL'
+          ? Math.max(0, Math.floor((currentEquity * (positionSizePct / 100)) / entryPrice))
+          : positionOunces;
+      }
+    }
     else if (shouldEnter) {
       const nextBar = barsEntry[i + 1];
-      // User directive: "entry should be over the last bar close with all confluences"
       const signalBarClose = bEntry.close;
 
       if (nextBar && nextBar.high > signalBarClose) {
         inPosition = true;
+        positionDir = 'LONG';
         entryPrice = Math.max(nextBar.open, signalBarClose);
         entryIndex = i + 1;
         entryTime = nextBar.time;
-        entryReason = `${eReason} (Triggered > Last 1HR Bar Close $${signalBarClose.toFixed(2)})`;
+        entryReason = `${eReason} (Triggered > Last Bar Close $${signalBarClose.toFixed(2)})`;
         hasReversalCross = false;
         reversalCrossBarClose = 0;
         tradeQuantity = positionSizingMode === 'PERCENT_OF_CAPITAL'
@@ -1434,15 +1537,17 @@ export function runSingleStrategyBacktest(
   if (inPosition && barsEntry.length > 0) {
     const lastBar = barsEntry[barsEntry.length - 1];
     const currentPrice = lastBar.close;
-    const grossPnl = (currentPrice - entryPrice) * tradeQuantity;
+    const grossPnl = positionDir === 'LONG'
+      ? (currentPrice - entryPrice) * tradeQuantity
+      : (entryPrice - currentPrice) * tradeQuantity;
     const friction = positionSizingMode === 'PERCENT_OF_CAPITAL'
       ? (entryPrice + currentPrice) * tradeQuantity * pctSlippageRate
       : spreadPerOz * tradeQuantity;
     const netPnl = grossPnl - friction;
-    const pnlPct = Number((((currentPrice - entryPrice) / entryPrice) * 100).toFixed(2));
+    const pnlPct = Number((((positionDir === 'LONG' ? currentPrice - entryPrice : entryPrice - currentPrice) / entryPrice) * 100).toFixed(2));
     const holdingBars = barsEntry.length - 1 - entryIndex;
     const tradeSl = lastBar.kijun && lastBar.kijun < entryPrice ? lastBar.kijun : entryPrice * (isOneMin ? 0.996 : 0.988);
-    const tradeTp = entryPrice + Math.max(3.0, (entryPrice - tradeSl) * 2);
+    const tradeTp = entryPrice + Math.max(3.0, Math.abs(entryPrice - tradeSl) * 2) * (positionDir === 'LONG' ? 1 : -1);
 
     trades.push({
       id: `trade-${strat.id}-running`,
@@ -1457,7 +1562,7 @@ export function runSingleStrategyBacktest(
       exitIndex: barsEntry.length - 1,
       exitTime: 'RUNNING (LIVE)',
       exitPrice: Number(currentPrice.toFixed(2)),
-      direction: 'LONG',
+      direction: positionDir,
       pnlDollar: Number(netPnl.toFixed(2)),
       pnlPct,
       holdingBars,

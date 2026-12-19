@@ -26,8 +26,10 @@ class MarketDataService {
   private initUniverse() {
     this.universeCache = STOCK_UNIVERSE.map(profile => {
       const candles4H = generateHistoricalCandles(profile.symbol, profile, '240');
+      const candles1H = generateHistoricalCandles(profile.symbol, profile, '60');
       const candlesD = generateHistoricalCandles(profile.symbol, profile, 'D');
       const enriched4H = enrichCandlesWithIndicators(candles4H);
+      const enriched1H = enrichCandlesWithIndicators(candles1H);
       const enrichedD = enrichCandlesWithIndicators(candlesD);
       const quote = buildTickerQuote(profile, enriched4H, enrichedD);
 
@@ -36,6 +38,19 @@ class MarketDataService {
         timestamp: 0,
         isStale: true,
       });
+      this.candleCache.set(`${profile.symbol}_60`, {
+        data: enriched1H,
+        timestamp: 0,
+        isStale: true,
+      });
+      if (profile.symbol === 'XAUUSD' || profile.symbol === 'GOLD') {
+        const candles15m = generateHistoricalCandles(profile.symbol, profile, '15');
+        this.candleCache.set(`${profile.symbol}_15`, {
+          data: enrichCandlesWithIndicators(candles15m),
+          timestamp: 0,
+          isStale: true,
+        });
+      }
       this.candleCache.set(`${profile.symbol}_240`, {
         data: enriched4H,
         timestamp: 0,
@@ -455,14 +470,16 @@ class MarketDataService {
       const batch = unique.slice(i, i + BATCH_SIZE);
       const batchPromises = batch.map(async sym => {
         try {
-          // Parallel fetch of 1HR, 4H, and Daily candles
-          const [c1H, c4H, cDaily] = await Promise.all([
+          // Parallel fetch of 15M (for XAUUSD) / 1HR (for stocks), 4H, and Daily candles
+          const isGold = sym === 'XAUUSD' || sym === 'GOLD';
+          const [c1H, c4H, cDaily, c15M] = await Promise.all([
             this.getCandles(sym, '1Y', '60'),
             this.getCandles(sym, '1Y', '240'),
             this.getCandles(sym, '1Y', 'D'),
+            isGold ? this.getCandles(sym, '1M', '15') : Promise.resolve([]),
           ]);
 
-          results.set(sym, { candles1H: c1H, candles4H: c4H, candlesDaily: cDaily });
+          results.set(sym, { candles1H: isGold && c15M.length > 0 ? c15M : c1H, candles4H: c4H, candlesDaily: cDaily });
 
           // Update quote in cache with latest 4H and daily sparkline
           if (c4H.length > 0) {

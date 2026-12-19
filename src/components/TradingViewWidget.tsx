@@ -52,9 +52,7 @@ export function formatTradingViewSymbol(symbol?: string): string {
 export const DEFAULT_STRATEGY_STUDIES = [
   'Volume@tv-basicstudies',
   'IchimokuCloud@tv-basicstudies',
-  'EMA20@tv-basicstudies',
-  'EMA50@tv-basicstudies',
-  'CCI@tv-basicstudies',
+  'BB@tv-basicstudies',
 ];
 
 // Monochrome candle scheme applied to every chart in the app: light grey for bullish
@@ -83,9 +81,10 @@ export const TradingViewWidget: React.FC<TradingViewWidgetProps> = memo(({
 
   const iframeSrc = useMemo(() => {
     const rawStudies = studies && studies.length > 0 ? studies : DEFAULT_STRATEGY_STUDIES;
-    // Normalize study names and configure EMA 20 & EMA 50 parameters
     const activeStudies = rawStudies.map(s => {
       if (s === 'CommodityChannelIndex@tv-basicstudies') return 'CCI@tv-basicstudies';
+      if (s === 'Volume@tv-basicstudies' || s === 'Volume') return 'Volume@tv-basicstudies';
+      if (s === 'BB@tv-basicstudies' || s === 'BollingerBands') return 'BB@tv-basicstudies';
       if (s === 'EMA20@tv-basicstudies' || s === 'EMA20') {
         return {
           id: 'Moving Average Exponential@tv-basicstudies',
@@ -106,7 +105,7 @@ export const TradingViewWidget: React.FC<TradingViewWidgetProps> = memo(({
       interval: interval || '240',
       timezone: 'Etc/UTC',
       theme: theme,
-      style: '1',
+      style: '0',
       locale: 'en',
       enable_publishing: false,
       allow_symbol_change: true,
@@ -121,6 +120,8 @@ export const TradingViewWidget: React.FC<TradingViewWidgetProps> = memo(({
       studies: activeStudies,
       support_host: 'https://www.tradingview.com',
       overrides: {
+        'mainSeriesProperties.barStyle.upColor': CANDLE_COLORS.up,
+        'mainSeriesProperties.barStyle.downColor': CANDLE_COLORS.down,
         'mainSeriesProperties.candleStyle.upColor': CANDLE_COLORS.up,
         'mainSeriesProperties.candleStyle.downColor': CANDLE_COLORS.down,
         'mainSeriesProperties.candleStyle.borderUpColor': CANDLE_COLORS.up,

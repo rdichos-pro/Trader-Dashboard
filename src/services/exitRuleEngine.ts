@@ -1,5 +1,5 @@
 import { Candle, ExitFlag, ExitStrategyConfig, NewsItem, NewsReversalAnalysis, Position, TickerQuote } from '../types/trading';
-import { enrichCandlesWithIndicators } from '../utils/indicators';
+import { computeVolumeOutlierMetrics, enrichCandlesWithIndicators, getStrategyTimeframeLabel } from '../utils/indicators';
 import { marketDataService } from './marketDataService';
 
 export const DEFAULT_GLOBAL_EXIT_STRATEGY: ExitStrategyConfig = {
@@ -258,43 +258,35 @@ export function evaluatePositionExits(
   const exitFlags: ExitFlag[] = [];
 
   // =========================================================================
-  // 1. STRICT 5-POINT + CHIKOU BEARISH REVERSAL EXIT (STRICT AND LOGIC - NO CHOP)
-  // ALL conditions + outside cloud MUST be met on the closed candle:
-  // 1. Tenkan < Cloud Bottom
-  // 2. Kijun < Cloud Bottom
-  // 3. Tenkan < Kijun (Bearish TK Cross)
-  // 4. Chikou: Close < Close[-26] (Macro Downtrend Confirmed)
-  // 5. Stoch %K < 50
-  // 6. CCI < 50
-  // 7. No-Chop Check: Close < Cloud Bottom (definitively outside cloud)
+  // 1. OUTLIER VOLUME STOP LOSS (Active Strategy: Ichimoku + BB + Vol MA 20)
+  //    - LONG SL : Red candle Vol > MA(20) AND > previous Green Vols
+  //    - SHORT SL: Green candle Vol > MA(20) AND > previous Red Vols
   // =========================================================================
-  if (closedCandle && closedTenkan !== undefined && closedKijun !== undefined && closedStochK !== undefined && closedCci !== undefined) {
-    const exitTenkanBelow = closedTenkan < cloudBottom;
-    const exitKijunBelow = closedKijun < cloudBottom;
-    const exitTkBearCross = closedTenkan < closedKijun;
-    const exitChikouBear = closedCandle.close26Ago !== undefined ? closedClose < closedCandle.close26Ago : true;
-    const exitStochBear = closedStochK < 50;
-    const exitCciBear = closedCci < 50;
-    const exitNoChopBelow = closedClose < cloudBottom;
+  if (candles.length >= 2) {
+    const closedIdx = candles.length - 2;
+    const volMetrics = computeVolumeOutlierMetrics(candles, closedIdx, 20);
+    const tfLabel = getStrategyTimeframeLabel(position.ticker);
 
-    const isStrictBearishExitTriggered =
-      exitTenkanBelow &&
-      exitKijunBelow &&
-      exitTkBearCross &&
-      exitChikouBear &&
-      exitStochBear &&
-      exitCciBear &&
-      exitNoChopBelow;
-
-    if (isStrictBearishExitTriggered) {
+    if (isLong && volMetrics.isRedOutlierSL) {
       exitFlags.push({
-        id: `${position.id}-strict-bearish-confluence-exit`,
-        type: 'KUMO_STOP_LOSS',
+        id: `${position.id}-outlier-red-vol-sl`,
+        type: 'STOP_LOSS',
         severity: 'CRITICAL',
-        title: '🚨 Confirmed 4H Bearish Confluence Exit (Strict Confluence + Chikou Breakdown)',
+        title: `🚨 ${tfLabel} BUY SL: Red Volume Outlier`,
         orderAction: 'MARKET_SELL',
         triggerPrice: currentPrice,
-        message: `All strict bearish reversal conditions confirmed on closed 4H candle: Tenkan ($${closedTenkan.toFixed(2)}) & Kijun ($${closedKijun.toFixed(2)}) < Cloud Bottom ($${cloudBottom.toFixed(2)}), Bearish TK Cross, Chikou breakdown (Close < Close[-26]), Stoch %K (${closedStochK.toFixed(1)} < 50), CCI (${closedCci.toFixed(1)} < 50), Close ($${closedClose.toFixed(2)}) below Cloud. Trigger MARKET SELL.`,
+        message: `Closed ${tfLabel} Red candle volume (${Math.round(candles[closedIdx].volume).toLocaleString()}) exceeded both Vol MA(20) (${Math.round(volMetrics.volMA20).toLocaleString()}) and previous Green volume high (${Math.round(volMetrics.maxPrevGreenVol).toLocaleString()}). Exit LONG per Outlier Volume SL rule.`,
+        triggeredAt: new Date().toISOString(),
+      });
+    } else if (!isLong && volMetrics.isGreenOutlierSL) {
+      exitFlags.push({
+        id: `${position.id}-outlier-green-vol-sl`,
+        type: 'STOP_LOSS',
+        severity: 'CRITICAL',
+        title: `🚨 ${tfLabel} SELL SL: Green Volume Outlier`,
+        orderAction: 'MARKET_SELL',
+        triggerPrice: currentPrice,
+        message: `Closed ${tfLabel} Green candle volume (${Math.round(candles[closedIdx].volume).toLocaleString()}) exceeded both Vol MA(20) (${Math.round(volMetrics.volMA20).toLocaleString()}) and previous Red volume high (${Math.round(volMetrics.maxPrevRedVol).toLocaleString()}). Exit SHORT per Outlier Volume SL rule.`,
         triggeredAt: new Date().toISOString(),
       });
     }

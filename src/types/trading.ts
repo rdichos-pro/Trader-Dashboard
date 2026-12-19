@@ -98,12 +98,15 @@ export interface Candle {
   ema50?: number;
   rsi14?: number;
   highestHigh20?: number;
+  avgVolume20?: number;
   avgVolume30?: number;
   macd?: number;
   macdSignal?: number;
   macdHist?: number;
   upperBB?: number;
+  middleBB?: number;
   lowerBB?: number;
+  isGreenCandle?: boolean;
 }
 
 export type SignalCategory = 
@@ -149,6 +152,12 @@ export interface SignalRuleConfig {
     cciPeriod?: number; // 40
     cciThreshold?: number; // 50
     
+    // Bollinger Bands (default: 20, 2) & Volume MA (default: 20)
+    bbPeriod?: number; // 20
+    bbStdDev?: number; // 2
+    volumeMaPeriod?: number; // 20
+    outlierLookbackBars?: number; // default 20 bars trailing green/red volume comparison
+
     // Auxiliary settings:
     timeframe?: '1M' | '5M' | '15M' | '30M' | '1H' | '1HR' | '4H' | 'D' | 'AUTO';
     macroTimeframe?: string;
@@ -160,7 +169,7 @@ export interface SignalRuleConfig {
     minRvol?: number;
     minPriceMovePct?: number;
     intradayPriceMovePct?: number;
-    requireVolumeConfirmation?: boolean; // 8th pillar: closed-candle volume >= minRvol x its trailing average
+    requireVolumeConfirmation?: boolean;
   };
 }
 
@@ -196,6 +205,12 @@ export interface SignalAlert {
     close26Ago?: number;
     futureSenkouA?: number;
     futureSenkouB?: number;
+    upperBB?: number;
+    midBB?: number;
+    lowerBB?: number;
+    volMA20?: number;
+    buyOutlierSLPrice?: number;
+    sellOutlierSLPrice?: number;
   };
 
   // Historical tracking for accuracy scoring:

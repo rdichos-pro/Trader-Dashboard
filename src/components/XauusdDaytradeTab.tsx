@@ -58,8 +58,9 @@ import {
   MarketRegimeType,
   BacktestTradeRecord
 } from '../services/xauusdBacktestEngine';
-import { TradingViewWidget } from './TradingViewWidget';
-import { SignalCheckerCard } from './SignalCheckerCard';
+import { DEFAULT_STRATEGY_STUDIES, TradingViewWidget } from './TradingViewWidget';
+import { StrategyChartWidget } from './StrategyChartWidget';
+import { usePersistedState } from '../utils/usePersistedState';
 import { formatCurrency, formatPercent } from '../utils/formatters';
 import { 
   playSignalChime, 
@@ -101,18 +102,19 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
   // Mobile timeframe tab toggle: 'ALL' (Both 5M & 15M) | '5M' | '15M'
   const [mobilePillarView, setMobilePillarView] = useState<'ALL' | '5M' | '15M'>('ALL');
 
-  // Timeframe selection for chart: '1', '5', '15', '30'
-  const [selectedTimeframe, setSelectedTimeframe] = useState<'1' | '5' | '15' | '30'>('1');
-  const [chartInterval, setChartInterval] = useState<string>('1');
+  // Timeframe selection for chart: '1', '5', '15', '30' (default: 15M per active strategy)
+  const [selectedTimeframe, setSelectedTimeframe] = useState<'1' | '5' | '15' | '30'>('15');
+  const [chartInterval, setChartInterval] = useState<string>('15');
   const [isChartFullscreen, setIsChartFullscreen] = useState<boolean>(false);
 
-  // Multi-chart split layout options: single, 2-split vertical (top/bottom), 2-split horizontal (side-by-side)
-  const [chartLayout, setChartLayout] = useState<'single' | 'split-vertical' | 'split-horizontal'>('split-vertical');
-  const [trendTimeframe, setTrendTimeframe] = useState<'30M' | '15M' | '1D'>('30M'); // Default to 30M reference as requested
-  const [entryTimeframe, setEntryTimeframe] = useState<'1M' | '5M' | '1HR'>('1M'); // Default to 1M entry as requested
-  const [chartIntervalTop, setChartIntervalTop] = useState<string>('30'); // 30M Macro Trend on top by default
-  const [chartIntervalBottom, setChartIntervalBottom] = useState<string>('1'); // 1M Scalp Trigger on bottom by default
+  // Multi-chart split layout options: single (15M default), 2-split vertical, 2-split horizontal
+  const [chartLayout, setChartLayout] = useState<'single' | 'split-vertical' | 'split-horizontal'>('single');
+  const [trendTimeframe, setTrendTimeframe] = useState<'30M' | '15M' | '1D'>('15M');
+  const [entryTimeframe, setEntryTimeframe] = useState<'1M' | '5M' | '15M' | '1HR'>('15M');
+  const [chartIntervalTop, setChartIntervalTop] = useState<string>('60');
+  const [chartIntervalBottom, setChartIntervalBottom] = useState<string>('15');
   const [showDrawingTools, setShowDrawingTools] = useState<boolean>(true);
+  const [chartEngine, setChartEngine] = usePersistedState<'native' | 'tradingview'>('xauusd_chart_engine_v1', 'native');
   const [showForecastTool, setShowForecastTool] = useState<boolean>(false);
 
   // Selected trade state (from historical backtest or running paper positions)
@@ -170,8 +172,8 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
   // Active Signal Strategy Model: 'DUAL_MASTER' (30M TK Cross + 1M Ichimoku) or 'FAST_TK' (1M Fast TK Cross)
   const [activeSignalStrategy, setActiveSignalStrategy] = useState<'DUAL_MASTER' | 'FAST_TK'>('DUAL_MASTER');
 
-  // Strategy Optimizer & Backtest state
-  const [selectedStrategyId, setSelectedStrategyId] = useState<string>('strat-30m-tk-1m-ichimoku');
+  // Strategy Optimizer & Backtest state (default: Ichimoku + BB (20,2) + Vol MA(20) Outlier SL)
+  const [selectedStrategyId, setSelectedStrategyId] = useState<string>('strat-ichimoku-bb-vol-outlier');
   const [tradeFilter, setTradeFilter] = useState<'ALL' | 'WINS' | 'LOSSES'>('ALL');
   const [isBacktesting, setIsBacktesting] = useState<boolean>(false);
   const [sortBy, setSortBy] = useState<'SCORE' | 'WINRATE' | 'PROFIT_FACTOR' | 'NET_PROFIT'>('SCORE');
@@ -261,34 +263,49 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
     return candles1d && candles1d.length > 0 ? candles1d : candles30m;
   }, [trendTimeframe, candles30m, candles15m, candles1d]);
 
-  // 2. Evaluate Multi-Timeframe Combined Confluence (1M Entry + 30M Reference TK Crossover)
-  // Zero Stoch, Zero CCI: 30M TK Crossover (1 Pillar) + 1M 6-Rule Ichimoku (6 Pillars) = 7 Pillars Total
+  // 2. Evaluate Multi-Timeframe Combined Confluence (defaults to 15M entry)
   const mtfConfluence: MultiTimeframeConfluenceState = useMemo(() => {
-    const entryCandles = entryTimeframe === '1M' && candles1m.length > 0
+    const entryCandles = entryTimeframe === '15M' && candles15m.length > 0
+      ? candles15m
+      : entryTimeframe === '1M' && candles1m.length > 0
       ? candles1m
-      : (entryTimeframe === '5M' && candles5m.length > 0 ? candles5m : (candles1h && candles1h.length > 0 ? candles1h : candles30m));
-    const macroCandles = trendTimeframe === '30M' && candles30m.length > 0
+      : entryTimeframe === '5M' && candles5m.length > 0
+      ? candles5m
+      : (candles1h && candles1h.length > 0 ? candles1h : candles30m);
+    const macroCandles = trendTimeframe === '15M' && candles15m.length > 0
+      ? candles15m
+      : trendTimeframe === '30M' && candles30m.length > 0
       ? candles30m
-      : (trendTimeframe === '15M' && candles15m.length > 0 ? candles15m : (candles1d && candles1d.length > 0 ? candles1d : candles30m));
+      : (candles1d && candles1d.length > 0 ? candles1d : candles30m);
     return evaluateMultiTimeframeConfluence(entryCandles, macroCandles, entryTimeframe, trendTimeframe);
   }, [candles1m, candles5m, candles1h, candles30m, candles15m, candles1d, entryTimeframe, trendTimeframe]);
 
-  // 2b. Evaluate Fast Tenkan-Kijun Cross strategy (Fast Scalper on 1M / 5M)
+  // 2b. Evaluate Fast Tenkan-Kijun Cross strategy
   const fastTkSignal: FastTkSignalState = useMemo(() => {
-    const entryCandles = entryTimeframe === '1M' && candles1m.length > 0 
-      ? candles1m 
-      : (entryTimeframe === '5M' && candles5m.length > 0 ? candles5m : candles1h);
+    const entryCandles = entryTimeframe === '15M' && candles15m.length > 0
+      ? candles15m
+      : entryTimeframe === '1M' && candles1m.length > 0
+      ? candles1m
+      : entryTimeframe === '5M' && candles5m.length > 0
+      ? candles5m
+      : candles1h;
     return evaluateFastTkSignal(entryCandles);
-  }, [candles1m, candles5m, candles1h, entryTimeframe]);
+  }, [candles1m, candles5m, candles15m, candles1h, entryTimeframe]);
 
-  // 3. Run Strategy Optimizer & Accuracy Stats Backtest over 1 Month of 1M entry bars + 30M reference bars
+  // 3. Run Strategy Optimizer & Accuracy Stats Backtest (defaults to 15M Ichimoku + BB (20,2) + Vol MA(20))
   const backtestResults = useMemo(() => {
-    const entryCandles = entryTimeframe === '1M' && candles1m.length > 0 
-      ? candles1m 
-      : (entryTimeframe === '5M' && candles5m.length > 0 ? candles5m : (candles1h && candles1h.length > 0 ? candles1h : candles30m));
-    const macroCandles = trendTimeframe === '30M' && candles30m.length > 0 
-      ? candles30m 
-      : (trendTimeframe === '15M' && candles15m.length > 0 ? candles15m : (candles1d && candles1d.length > 0 ? candles1d : candles30m));
+    const entryCandles = entryTimeframe === '15M' && candles15m.length > 0
+      ? candles15m
+      : entryTimeframe === '1M' && candles1m.length > 0
+      ? candles1m
+      : entryTimeframe === '5M' && candles5m.length > 0
+      ? candles5m
+      : (candles1h && candles1h.length > 0 ? candles1h : candles30m);
+    const macroCandles = trendTimeframe === '15M' && candles15m.length > 0
+      ? candles15m
+      : trendTimeframe === '30M' && candles30m.length > 0
+      ? candles30m
+      : (candles1d && candles1d.length > 0 ? candles1d : candles30m);
     return runAllStrategiesBacktest(entryCandles, macroCandles, 10000, trendTimeframe, entryTimeframe);
   }, [candles1m, candles5m, candles1h, candles30m, candles15m, candles1d, trendTimeframe, entryTimeframe]);
 
@@ -343,11 +360,10 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
     return () => clearTimeout(timer);
   }, [inTabSignalToast]);
 
-  // Sound chime & background notification trigger on signal changes (respects activeSignalStrategy)
-  // FIX: Uses lastFiredAlertSignatureRef, isInitialMountRef, and filters alerts by signalFilterMode
+  // Sound chime & background notification trigger on 15M Ichimoku + BB (20,2) + Vol MA(20) signals
   useEffect(() => {
     if (!soundEnabled) return;
-    if (candles5m.length === 0 || candles15m.length === 0 || isLoading) return;
+    if (candles15m.length === 0 || isLoading) return;
 
     let alertSignature = '';
     let shouldChime: 'BULLISH' | 'BEARISH' | 'WARNING' | null = null;
@@ -355,59 +371,39 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
     let notifBody = '';
     let notifDir: 'BULLISH' | 'BEARISH' = 'BULLISH';
 
-    if (activeSignalStrategy === 'DUAL_MASTER') {
-      if (!mtfConfluence || mtfConfluence.time5m === 'INITIALIZING') return;
-      const status = mtfConfluence.alignmentStatus;
-      const trig = mtfConfluence.isEntryTriggered ? 'TRIG_BUY' : mtfConfluence.isSellEntryTriggered ? 'TRIG_SELL' : 'WAIT';
-      // Unique alert signature tied to strategy, status, trigger condition, and bar timestamp
-      alertSignature = `DUAL_${status}_${trig}_${mtfConfluence.time5m}`;
-
-      if (status === 'DUAL_MASTER_BUY') {
-        shouldChime = 'BULLISH';
-        notifDir = 'BULLISH';
-        notifTitle = '🚨 XAUUSD 1D TK CROSS + 1HR ICHIMOKU BUY';
-        notifBody = `All 7/7 Confluences confirmed (1D TK Golden Cross + 1HR Ichimoku)! Gold: $${(mtfConfluence.price ?? currentSpotPrice ?? 0).toFixed(2)}. ${mtfConfluence.isEntryTriggered ? 'Trigger confirmed over last 1HR close.' : 'Awaiting breakout.'}`;
-      } else if (status === 'DUAL_MASTER_SELL' || status === 'STRONG_SELL_SYNC') {
-        shouldChime = 'BEARISH';
-        notifDir = 'BEARISH';
-        notifTitle = '🚨 XAUUSD 1D TK DEATH CROSS + 1HR ICHIMOKU SHORT';
-        notifBody = `Bearish Confluence confirmed (${mtfConfluence.totalSellPillarsPassed}/7)! Gold: $${(mtfConfluence.price ?? currentSpotPrice ?? 0).toFixed(2)}. ${mtfConfluence.isSellEntryTriggered ? 'Trigger confirmed under last 1HR close.' : 'Awaiting breakdown.'}`;
-      } else if (mtfConfluence.isExitTriggered || status === 'DUAL_MASTER_EXIT') {
-        shouldChime = 'BEARISH';
-        notifDir = 'BEARISH';
-        notifTitle = '🚨 XAUUSD 1HR REVERSAL EXIT TRIGGERED';
-        notifBody = `Price dropped below 1st closed bar ($${(mtfConfluence.reversalCrossBarClose || 0).toFixed(2)}) after Tenkan-Kijun reversal cross! Gold: $${(mtfConfluence.price ?? currentSpotPrice ?? 0).toFixed(2)}. Exit long.`;
-      }
+    const barKey = confluence15m.closedCandleTime || String(confluence15m.closedCandleIndex);
+    if (confluence15m.isMasterEntryTriggered) {
+      alertSignature = `XAU15_BUY_${barKey}`;
+      shouldChime = 'BULLISH';
+      notifDir = 'BULLISH';
+      notifTitle = 'XAUUSD 15M BUY (3/3 Rules Met)';
+      notifBody = `Touched Upper BB ($${confluence15m.upperBB.toFixed(2)}), T/K above Mid BB ($${confluence15m.midBB.toFixed(2)}), Green Vol ${confluence15m.volumeRatio.toFixed(2)}x MA(20).`;
+    } else if (confluence15m.isMasterExitTriggered) {
+      alertSignature = `XAU15_SELL_${barKey}`;
+      shouldChime = 'BEARISH';
+      notifDir = 'BEARISH';
+      notifTitle = 'XAUUSD 15M SELL (3/3 Rules Met)';
+      notifBody = `Touched Lower BB ($${confluence15m.lowerBB.toFixed(2)}), T/K below Mid BB ($${confluence15m.midBB.toFixed(2)}), Vol ${confluence15m.volumeRatio.toFixed(2)}x MA(20).`;
+    } else if (confluence15m.buyOutlierRedVolSL) {
+      alertSignature = `XAU15_RED_SL_${barKey}`;
+      shouldChime = 'BEARISH';
+      notifDir = 'BEARISH';
+      notifTitle = 'XAUUSD 15M BUY SL: Outlier Red Volume';
+      notifBody = `Red candle volume (${confluence15m.volumeRatio.toFixed(2)}x MA20) exceeded previous Green volumes. SL ref: $${confluence15m.buyOutlierSLPrice.toFixed(2)}.`;
+    } else if (confluence15m.sellOutlierGreenVolSL) {
+      alertSignature = `XAU15_GREEN_SL_${barKey}`;
+      shouldChime = 'BULLISH';
+      notifDir = 'BULLISH';
+      notifTitle = 'XAUUSD 15M SELL SL: Outlier Green Volume';
+      notifBody = `Green candle volume (${confluence15m.volumeRatio.toFixed(2)}x MA20) exceeded previous Red volumes. SL ref: $${confluence15m.sellOutlierSLPrice.toFixed(2)}.`;
     } else {
-      // FAST_TK Strategy
-      if (!fastTkSignal || fastTkSignal.time === 'INITIALIZING') return;
-      const status = fastTkSignal.alignmentStatus;
-      const trig = fastTkSignal.isEntryTriggered ? 'TRIG_BUY' : fastTkSignal.isSellEntryTriggered ? 'TRIG_SELL' : 'WAIT';
-      alertSignature = `FAST_${status}_${trig}_${fastTkSignal.time}`;
-
-      if (status === 'FAST_TK_BUY') {
-        shouldChime = 'BULLISH';
-        notifDir = 'BULLISH';
-        notifTitle = '⚡ XAUUSD 1HR FAST TK CROSS BUY';
-        notifBody = `1HR Tenkan > Kijun with price above Kijun confirmed! Trigger > $${(fastTkSignal.lastSignalBarClose ?? currentSpotPrice ?? 0).toFixed(2)}`;
-      } else if (status === 'FAST_TK_SELL') {
-        shouldChime = 'BEARISH';
-        notifDir = 'BEARISH';
-        notifTitle = '⚡ XAUUSD 1HR FAST TK DEATH CROSS SHORT';
-        notifBody = `1HR Tenkan < Kijun with price below Kijun confirmed! Trigger < $${(fastTkSignal.lastSellSignalBarClose ?? currentSpotPrice ?? 0).toFixed(2)}`;
-      } else if (fastTkSignal.isExitTriggered || status === 'FAST_TK_EXIT') {
-        shouldChime = 'BEARISH';
-        notifDir = 'BEARISH';
-        notifTitle = '🚨 XAUUSD 1HR FAST TK REVERSAL EXIT';
-        notifBody = `Price dropped below 1st closed bar ($${(fastTkSignal.reversalCrossBarClose || 0).toFixed(2)}) after reversal cross! Gold: $${(fastTkSignal.price ?? currentSpotPrice ?? 0).toFixed(2)}. Exit long.`;
-      }
+      alertSignature = `XAU15_WAIT_${barKey}`;
     }
 
-    // Suppress alerts that conflict with user's explicit filter mode
-    if (signalFilterMode === 'BUY' && (shouldChime === 'BEARISH' || notifDir === 'BEARISH')) {
+    if (signalFilterMode === 'BUY' && notifDir === 'BEARISH') {
       shouldChime = null;
       notifTitle = '';
-    } else if (signalFilterMode === 'SELL' && (shouldChime === 'BULLISH' || notifDir === 'BULLISH')) {
+    } else if (signalFilterMode === 'SELL' && notifDir === 'BULLISH') {
       shouldChime = null;
       notifTitle = '';
     } else if (signalFilterMode === 'CONSOLIDATION') {
@@ -415,14 +411,12 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
       notifTitle = '';
     }
 
-    // Initial mount check: do not chime on initial tab load or historical bar
     if (isInitialMountRef.current) {
       isInitialMountRef.current = false;
       lastFiredAlertSignatureRef.current = alertSignature;
       return;
     }
 
-    // Only fire chime and notification when signature actually changes (eliminates repeated pings)
     if (alertSignature && alertSignature !== lastFiredAlertSignatureRef.current) {
       lastFiredAlertSignatureRef.current = alertSignature;
       if (shouldChime && notifTitle) {
@@ -436,25 +430,27 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
         sendSystemNotification(notifTitle, {
           body: notifBody,
           direction: notifDir,
-          playSound: false, // Prevents duplicate browser notification audio
+          playSound: false,
         });
       }
     }
   }, [
-    activeSignalStrategy,
     soundEnabled,
     signalFilterMode,
     isLoading,
-    candles5m.length,
     candles15m.length,
-    mtfConfluence?.alignmentStatus,
-    mtfConfluence?.isEntryTriggered,
-    mtfConfluence?.isSellEntryTriggered,
-    mtfConfluence?.time5m,
-    fastTkSignal?.alignmentStatus,
-    fastTkSignal?.isEntryTriggered,
-    fastTkSignal?.isSellEntryTriggered,
-    fastTkSignal?.time,
+    confluence15m.closedCandleTime,
+    confluence15m.closedCandleIndex,
+    confluence15m.isMasterEntryTriggered,
+    confluence15m.isMasterExitTriggered,
+    confluence15m.buyOutlierRedVolSL,
+    confluence15m.sellOutlierGreenVolSL,
+    confluence15m.upperBB,
+    confluence15m.midBB,
+    confluence15m.lowerBB,
+    confluence15m.volumeRatio,
+    confluence15m.buyOutlierSLPrice,
+    confluence15m.sellOutlierSLPrice,
   ]);
 
   // Current Price & 24h stats
@@ -933,25 +929,127 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
       </div>
 
       {/* ========================================================================= */}
-      {/* 1. DUAL 5M + 15M CONFLUENCE BANNER (SHOWN IN LIVE & SPLIT VIEWS) */}
+      {/* 1. XAUUSD 15M ICHIMOKU + BB (20,2) + VOL MA(20) LIVE SIGNAL CARD */}
       {/* ========================================================================= */}
       {(viewMode === 'live' || viewMode === 'split') && (
-        <SignalCheckerCard
-          signalFilterMode={signalFilterMode}
-          onSignalFilterModeChange={setSignalFilterMode}
-          activeSignalStrategy={activeSignalStrategy}
-          onSelectStrategy={setActiveSignalStrategy}
-          mtfConfluence={mtfConfluence}
-          fastTkSignal={fastTkSignal}
-          currentSpotPrice={currentSpotPrice}
-          dynamicStopLoss={dynamicStopLoss}
-          dynamicShortStopLoss={dynamicShortStopLoss}
-          target1Price={target1Price}
-          target2Price={target2Price}
-          shortTarget1Price={shortTarget1Price}
-          shortTarget2Price={shortTarget2Price}
-          onQuickTrade={handleQuickTrade}
-        />
+        <div className="bg-white rounded-xl border border-[#E6DDCF] shadow-xs overflow-hidden">
+          <div className="p-4 bg-[#FAF7F2] border-b border-[#E6DDCF] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-[#FDF4DC] border border-[#F3DA90] flex items-center justify-center shrink-0">
+                <Cloud className="w-4 h-4 text-amber-700" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-bold text-[#1C1917]">
+                    XAUUSD 15M Strategy Live Check
+                  </h3>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-[#FDF4DC] text-[#845306] border border-[#F3DA90]">
+                    Ichimoku (9,26,52,26) • BB (20,2) • Vol MA(20)
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#57534E] font-mono mt-0.5">
+                  Closed 15M Bar: ${confluence15m.closedCandleClose.toFixed(2)} (
+                  <span className={confluence15m.isGreenCandle ? 'text-emerald-700 font-bold' : 'text-rose-700 font-bold'}>
+                    {confluence15m.isGreenCandle ? 'GREEN' : 'RED'}
+                  </span>
+                  ) • Live: ${currentSpotPrice.toFixed(2)} • Vol: {confluence15m.barVolume.toFixed(0)} / MA20: {confluence15m.volMA20.toFixed(0)} ({confluence15m.volumeRatio.toFixed(2)}x)
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {confluence15m.isMasterEntryTriggered ? (
+                <span className="px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 font-mono font-bold text-xs flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" /> 15M BUY TRIGGERED (3/3)
+                </span>
+              ) : confluence15m.isMasterExitTriggered ? (
+                <span className="px-2.5 py-1 rounded-md bg-rose-100 text-rose-900 border border-rose-300 font-mono font-bold text-xs flex items-center gap-1.5">
+                  <TrendingDown className="w-4 h-4 text-rose-600" /> 15M SELL TRIGGERED (3/3)
+                </span>
+              ) : confluence15m.buyOutlierRedVolSL ? (
+                <span className="px-2.5 py-1 rounded-md bg-rose-100 text-rose-900 border border-rose-300 font-mono font-bold text-xs flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 text-rose-600" /> RED VOL OUTLIER SL
+                </span>
+              ) : confluence15m.sellOutlierGreenVolSL ? (
+                <span className="px-2.5 py-1 rounded-md bg-emerald-100 text-emerald-900 border border-emerald-300 font-mono font-bold text-xs flex items-center gap-1.5">
+                  <ShieldAlert className="w-4 h-4 text-emerald-600" /> GREEN VOL OUTLIER SL
+                </span>
+              ) : (
+                <span className="px-2.5 py-1 rounded-md bg-white text-[#57534E] border border-[#E6DDCF] font-mono font-semibold text-xs">
+                  BUY {confluence15m.buyRulesPassedCount}/3 • SELL {confluence15m.sellRulesPassedCount}/3
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* BUY Checklist */}
+            <div className="bg-[#FFFDF7] border border-[#E6DDCF] rounded-lg p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between border-b border-[#E6DDCF] pb-2">
+                <span className="text-xs font-bold text-emerald-800 flex items-center gap-1.5">
+                  <TrendingUp className="w-4 h-4 text-emerald-600" /> BUY Rules ({confluence15m.buyRulesPassedCount}/3)
+                </span>
+                <button
+                  onClick={() => handleQuickTrade('LONG', currentSpotPrice, confluence15m.buyOutlierSLPrice > 0 ? confluence15m.buyOutlierSLPrice : dynamicStopLoss)}
+                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors"
+                >
+                  Quick BUY
+                </button>
+              </div>
+              <div className="space-y-1.5 text-xs font-mono">
+                <div className={`p-2 rounded border flex items-center justify-between ${confluence15m.touchedUpperBB ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-[#E6DDCF] text-[#57534E]'}`}>
+                  <span>1. High (${confluence15m.barHigh.toFixed(2)}) &gt;= Upper BB (${confluence15m.upperBB.toFixed(2)})</span>
+                  <span className="font-bold">{confluence15m.touchedUpperBB ? 'PASS' : 'WAIT'}</span>
+                </div>
+                <div className={`p-2 rounded border flex items-center justify-between ${confluence15m.tkAboveMidBB ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-[#E6DDCF] text-[#57534E]'}`}>
+                  <span>2. T ({confluence15m.tenkan.toFixed(2)}) &amp; K ({confluence15m.kijun.toFixed(2)}) &gt; Mid BB (${confluence15m.midBB.toFixed(2)})</span>
+                  <span className="font-bold">{confluence15m.tkAboveMidBB ? 'PASS' : 'WAIT'}</span>
+                </div>
+                <div className={`p-2 rounded border flex items-center justify-between ${confluence15m.volGreenAboveMA ? 'bg-emerald-50 border-emerald-300 text-emerald-900' : 'bg-white border-[#E6DDCF] text-[#57534E]'}`}>
+                  <span>3. Green Vol &gt; MA(20) ({confluence15m.volumeRatio.toFixed(2)}x)</span>
+                  <span className="font-bold">{confluence15m.volGreenAboveMA ? 'PASS' : 'WAIT'}</span>
+                </div>
+              </div>
+              <div className={`p-2 rounded border text-[11px] font-mono flex items-center justify-between ${confluence15m.buyOutlierRedVolSL ? 'bg-rose-100 border-rose-300 text-rose-900 font-bold' : 'bg-[#FAF7F2] border-[#E6DDCF] text-[#57534E]'}`}>
+                <span>BUY SL (Red Vol Outlier vs Prev G: {confluence15m.maxPrevGreenVol.toFixed(0)})</span>
+                <span>{confluence15m.buyOutlierRedVolSL ? `TRIGGERED ($${confluence15m.buyOutlierSLPrice.toFixed(2)})` : confluence15m.buyOutlierSLPrice > 0 ? `Ref $${confluence15m.buyOutlierSLPrice.toFixed(2)}` : 'Safe'}</span>
+              </div>
+            </div>
+
+            {/* SELL Checklist */}
+            <div className="bg-[#FFFDF7] border border-[#E6DDCF] rounded-lg p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between border-b border-[#E6DDCF] pb-2">
+                <span className="text-xs font-bold text-rose-800 flex items-center gap-1.5">
+                  <TrendingDown className="w-4 h-4 text-rose-600" /> SELL Rules ({confluence15m.sellRulesPassedCount}/3)
+                </span>
+                <button
+                  onClick={() => handleQuickTrade('SHORT', currentSpotPrice, confluence15m.sellOutlierSLPrice > 0 ? confluence15m.sellOutlierSLPrice : dynamicShortStopLoss)}
+                  className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold transition-colors"
+                >
+                  Quick SELL
+                </button>
+              </div>
+              <div className="space-y-1.5 text-xs font-mono">
+                <div className={`p-2 rounded border flex items-center justify-between ${confluence15m.touchedLowerBB ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-white border-[#E6DDCF] text-[#57534E]'}`}>
+                  <span>1. Low (${confluence15m.barLow.toFixed(2)}) &lt;= Lower BB (${confluence15m.lowerBB.toFixed(2)})</span>
+                  <span className="font-bold">{confluence15m.touchedLowerBB ? 'PASS' : 'WAIT'}</span>
+                </div>
+                <div className={`p-2 rounded border flex items-center justify-between ${confluence15m.tkBelowMidBB ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-white border-[#E6DDCF] text-[#57534E]'}`}>
+                  <span>2. T ({confluence15m.tenkan.toFixed(2)}) &amp; K ({confluence15m.kijun.toFixed(2)}) &lt; Mid BB (${confluence15m.midBB.toFixed(2)})</span>
+                  <span className="font-bold">{confluence15m.tkBelowMidBB ? 'PASS' : 'WAIT'}</span>
+                </div>
+                <div className={`p-2 rounded border flex items-center justify-between ${confluence15m.volAboveMA ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-white border-[#E6DDCF] text-[#57534E]'}`}>
+                  <span>3. Volume &gt; MA(20) ({confluence15m.volumeRatio.toFixed(2)}x)</span>
+                  <span className="font-bold">{confluence15m.volAboveMA ? 'PASS' : 'WAIT'}</span>
+                </div>
+              </div>
+              <div className={`p-2 rounded border text-[11px] font-mono flex items-center justify-between ${confluence15m.sellOutlierGreenVolSL ? 'bg-emerald-100 border-emerald-300 text-emerald-900 font-bold' : 'bg-[#FAF7F2] border-[#E6DDCF] text-[#57534E]'}`}>
+                <span>SELL SL (Green Vol Outlier vs Prev R: {confluence15m.maxPrevRedVol.toFixed(0)})</span>
+                <span>{confluence15m.sellOutlierGreenVolSL ? `TRIGGERED ($${confluence15m.sellOutlierSLPrice.toFixed(2)})` : confluence15m.sellOutlierSLPrice > 0 ? `Ref $${confluence15m.sellOutlierSLPrice.toFixed(2)}` : 'Safe'}</span>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ========================================================================= */}
@@ -2079,19 +2177,45 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                   <span>Forecast Tool</span>
                 </button>
 
+                {/* Chart Engine Switcher */}
+                <div className="flex items-center gap-0.5 bg-[#F5EFEB] rounded-lg p-0.5 border border-[#E6DDCF]">
+                  <button
+                    onClick={() => setChartEngine('native')}
+                    className={`px-2 py-1 rounded text-[11px] font-mono font-bold transition-all ${
+                      chartEngine === 'native'
+                        ? 'bg-gradient-to-r from-[#D4AF37] to-[#C59B27] text-[#1C1917] shadow-2xs'
+                        : 'text-[#78716C] hover:text-[#1C1917]'
+                    }`}
+                  >
+                    Strategy Chart
+                  </button>
+                  <button
+                    onClick={() => setChartEngine('tradingview')}
+                    className={`px-2 py-1 rounded text-[11px] font-mono font-bold transition-all ${
+                      chartEngine === 'tradingview'
+                        ? 'bg-[#1C1917] text-white shadow-2xs'
+                        : 'text-[#78716C] hover:text-[#1C1917]'
+                    }`}
+                  >
+                    TradingView
+                  </button>
+                </div>
+
                 {/* Native TradingView Drawing Tools Toolbar Toggle */}
-                <button
-                  onClick={() => setShowDrawingTools(!showDrawingTools)}
-                  title="Toggle TradingView's left drawing toolbar (includes native Long Position and Short Position tools, Fibonacci, Trendlines)"
-                  className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-colors flex items-center gap-1.5 ${
-                    showDrawingTools
-                      ? 'bg-amber-100 border border-amber-300 text-[#845306] font-bold'
-                      : 'bg-[#F5EFEB] border border-[#E6DDCF] text-[#78716C] hover:text-[#1C1917]'
-                  }`}
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>Drawing Bar: {showDrawingTools ? 'ON' : 'OFF'}</span>
-                </button>
+                {chartEngine === 'tradingview' && (
+                  <button
+                    onClick={() => setShowDrawingTools(!showDrawingTools)}
+                    title="Toggle TradingView's left drawing toolbar (includes native Long Position and Short Position tools, Fibonacci, Trendlines)"
+                    className={`px-2.5 py-1 rounded-lg text-xs font-mono transition-colors flex items-center gap-1.5 ${
+                      showDrawingTools
+                        ? 'bg-amber-100 border border-amber-300 text-[#845306] font-bold'
+                        : 'bg-[#F5EFEB] border border-[#E6DDCF] text-[#78716C] hover:text-[#1C1917]'
+                    }`}
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Drawing Bar: {showDrawingTools ? 'ON' : 'OFF'}</span>
+                  </button>
+                )}
 
                 {/* Quick Single-Chart Interval Selector (shown when in single view) */}
                 {chartLayout === 'single' && (
@@ -2131,25 +2255,42 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
               </div>
             </div>
 
-            {/* Embedded TradingView Widget Layouts */}
+            {/* Chart Widget Layouts */}
             {chartLayout === 'single' && (
-              <div className={`${isChartFullscreen ? 'h-[calc(100vh-50px)]' : 'h-[380px] sm:h-[500px] md:h-[650px]'} w-full bg-[#0B0E14]`}>
-                <TradingViewWidget
-                  key={`xauusd_single_${chartInterval}`}
-                  symbol="OANDA:XAUUSD"
-                  interval={chartInterval}
-                  theme="dark"
-                  hideSideToolbar={!showDrawingTools}
-                  studies={[
-                    'Volume@tv-basicstudies',
-                    'IchimokuCloud@tv-basicstudies',
-                    'EMA20@tv-basicstudies',
-                    'EMA50@tv-basicstudies',
-                    'CCI@tv-basicstudies',
-                  ]}
-                  containerId="xauusd_tradingview_widget"
-                  height="100%"
-                />
+              <div className={`${isChartFullscreen ? 'h-[calc(100vh-50px)]' : 'h-[420px] sm:h-[520px] md:h-[650px]'} w-full bg-[#0B0E14]`}>
+                {chartEngine === 'native' ? (
+                  <StrategyChartWidget
+                    symbol="XAUUSD"
+                    interval={chartInterval}
+                    candles={
+                      chartInterval === '1'
+                        ? candles1m
+                        : chartInterval === '5'
+                        ? candles5m
+                        : chartInterval === '15'
+                        ? candles15m
+                        : chartInterval === '30'
+                        ? candles30m
+                        : chartInterval === '60'
+                        ? candles1h
+                        : chartInterval === 'D'
+                        ? candles1d
+                        : undefined
+                    }
+                    height="100%"
+                  />
+                ) : (
+                  <TradingViewWidget
+                    key={`xauusd_single_${chartInterval}`}
+                    symbol="OANDA:XAUUSD"
+                    interval={chartInterval}
+                    theme="dark"
+                    hideSideToolbar={!showDrawingTools}
+                    studies={DEFAULT_STRATEGY_STUDIES}
+                    containerId="xauusd_tradingview_widget"
+                    height="100%"
+                  />
+                )}
               </div>
             )}
 
@@ -2190,22 +2331,24 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                       ))}
                     </div>
                   </div>
-                  <TradingViewWidget
-                    key={`xauusd_chart_top_${chartIntervalTop}`}
-                    symbol="OANDA:XAUUSD"
-                    interval={chartIntervalTop}
-                    theme="dark"
-                    hideSideToolbar={!showDrawingTools}
-                    studies={[
-                      'Volume@tv-basicstudies',
-                      'IchimokuCloud@tv-basicstudies',
-                      'EMA20@tv-basicstudies',
-                      'EMA50@tv-basicstudies',
-                      'CCI@tv-basicstudies',
-                    ]}
-                    containerId="xauusd_chart_top"
-                    containerHeight="500px"
-                  />
+                  {chartEngine === 'native' ? (
+                    <StrategyChartWidget
+                      symbol="XAUUSD"
+                      interval={chartIntervalTop}
+                      containerHeight="500px"
+                    />
+                  ) : (
+                    <TradingViewWidget
+                      key={`xauusd_chart_top_${chartIntervalTop}`}
+                      symbol="OANDA:XAUUSD"
+                      interval={chartIntervalTop}
+                      theme="dark"
+                      hideSideToolbar={!showDrawingTools}
+                      studies={DEFAULT_STRATEGY_STUDIES}
+                      containerId="xauusd_chart_top"
+                      containerHeight="500px"
+                    />
+                  )}
                 </div>
 
                 {/* Bottom Pane: 1M Scalp Trigger & Execution */}
@@ -2242,22 +2385,24 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                       ))}
                     </div>
                   </div>
-                  <TradingViewWidget
-                    key={`xauusd_chart_bottom_${chartIntervalBottom}`}
-                    symbol="OANDA:XAUUSD"
-                    interval={chartIntervalBottom}
-                    theme="dark"
-                    hideSideToolbar={!showDrawingTools}
-                    studies={[
-                      'Volume@tv-basicstudies',
-                      'IchimokuCloud@tv-basicstudies',
-                      'EMA20@tv-basicstudies',
-                      'EMA50@tv-basicstudies',
-                      'CCI@tv-basicstudies',
-                    ]}
-                    containerId="xauusd_chart_bottom"
-                    containerHeight="500px"
-                  />
+                  {chartEngine === 'native' ? (
+                    <StrategyChartWidget
+                      symbol="XAUUSD"
+                      interval={chartIntervalBottom}
+                      containerHeight="500px"
+                    />
+                  ) : (
+                    <TradingViewWidget
+                      key={`xauusd_chart_bottom_${chartIntervalBottom}`}
+                      symbol="OANDA:XAUUSD"
+                      interval={chartIntervalBottom}
+                      theme="dark"
+                      hideSideToolbar={!showDrawingTools}
+                      studies={DEFAULT_STRATEGY_STUDIES}
+                      containerId="xauusd_chart_bottom"
+                      containerHeight="500px"
+                    />
+                  )}
                 </div>
               </div>
             )}
@@ -2285,22 +2430,24 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                       ))}
                     </div>
                   </div>
-                  <TradingViewWidget
-                    key={`xauusd_chart_col_left_${chartIntervalTop}`}
-                    symbol="OANDA:XAUUSD"
-                    interval={chartIntervalTop}
-                    theme="dark"
-                    hideSideToolbar={!showDrawingTools}
-                    studies={[
-                      'Volume@tv-basicstudies',
-                      'IchimokuCloud@tv-basicstudies',
-                      'EMA20@tv-basicstudies',
-                      'EMA50@tv-basicstudies',
-                      'CCI@tv-basicstudies',
-                    ]}
-                    containerId="xauusd_chart_col_left"
-                    containerHeight="640px"
-                  />
+                  {chartEngine === 'native' ? (
+                    <StrategyChartWidget
+                      symbol="XAUUSD"
+                      interval={chartIntervalTop}
+                      containerHeight="640px"
+                    />
+                  ) : (
+                    <TradingViewWidget
+                      key={`xauusd_chart_col_left_${chartIntervalTop}`}
+                      symbol="OANDA:XAUUSD"
+                      interval={chartIntervalTop}
+                      theme="dark"
+                      hideSideToolbar={!showDrawingTools}
+                      studies={DEFAULT_STRATEGY_STUDIES}
+                      containerId="xauusd_chart_col_left"
+                      containerHeight="640px"
+                    />
+                  )}
                 </div>
 
                 {/* Right Column Pane: 1M Execution */}
@@ -2323,22 +2470,24 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                       ))}
                     </div>
                   </div>
-                  <TradingViewWidget
-                    key={`xauusd_chart_col_right_${chartIntervalBottom}`}
-                    symbol="OANDA:XAUUSD"
-                    interval={chartIntervalBottom}
-                    theme="dark"
-                    hideSideToolbar={!showDrawingTools}
-                    studies={[
-                      'Volume@tv-basicstudies',
-                      'IchimokuCloud@tv-basicstudies',
-                      'EMA20@tv-basicstudies',
-                      'EMA50@tv-basicstudies',
-                      'CCI@tv-basicstudies',
-                    ]}
-                    containerId="xauusd_chart_col_right"
-                    containerHeight="640px"
-                  />
+                  {chartEngine === 'native' ? (
+                    <StrategyChartWidget
+                      symbol="XAUUSD"
+                      interval={chartIntervalBottom}
+                      containerHeight="640px"
+                    />
+                  ) : (
+                    <TradingViewWidget
+                      key={`xauusd_chart_col_right_${chartIntervalBottom}`}
+                      symbol="OANDA:XAUUSD"
+                      interval={chartIntervalBottom}
+                      theme="dark"
+                      hideSideToolbar={!showDrawingTools}
+                      studies={DEFAULT_STRATEGY_STUDIES}
+                      containerId="xauusd_chart_col_right"
+                      containerHeight="640px"
+                    />
+                  )}
                 </div>
               </div>
             )}

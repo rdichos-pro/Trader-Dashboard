@@ -1,5 +1,5 @@
 import { BacktestParams, BacktestResult, BacktestRuleConfig, BacktestTrade, Candle } from '../types/trading';
-import { enrichCandlesWithIndicators } from '../utils/indicators';
+import { computeVolumeOutlierMetrics, enrichCandlesWithIndicators, getStrategyTimeframeLabel } from '../utils/indicators';
 import { generateHistoricalCandles } from './mockMarketData';
 import { enrichCandlesWithIndicatorsFull, getStrategyDefinitions, runSingleStrategyBacktest, StrategyPerformanceStats } from './xauusdBacktestEngine';
 
@@ -135,13 +135,21 @@ function executeBacktest(
       let exitPrice: number | null = null;
       let exitReason = '';
 
+      const isNewStrategy = config.entryRuleIds.includes('rule-ichimoku-bb-vol') || config.entryRuleIds.includes('rule-ichimoku-bb-vol-stocks') || config.entryRuleIds.includes('rule-ichimoku-bb-vol-xauusd');
+      const volMetrics = computeVolumeOutlierMetrics(candles, i, 20);
+
+      if (isNewStrategy && volMetrics.isRedOutlierSL) {
+        exitPrice = candle.close;
+        exitReason = `BUY SL: Red Vol Outlier (${Math.round(candle.volume).toLocaleString()} > MA20 & Green Vols)`;
+      }
       // Trend-Riding Exit 1: Dynamic Kumo Stop Loss Floor Breakdown (Price < Cloud Bottom)
-      if (candle.low <= openTrade.kumoStopPrice) {
+      else if (!isNewStrategy && candle.low <= openTrade.kumoStopPrice) {
         exitPrice = Math.min(candle.open, openTrade.kumoStopPrice);
         exitReason = 'DYNAMIC_KUMO_STOP_LOSS (Cloud Floor Breached)';
       }
-      // Trend-Riding Exit 2: Confirmed Bearish Structural Breakdown (All Confluence Filters)
+      // Trend-Riding Exit 2: Confirmed Bearish Structural Breakdown
       else if (
+        !isNewStrategy &&
         candle.tenkan !== undefined &&
         candle.kijun !== undefined &&
         candle.cloudBottom !== undefined &&
@@ -164,12 +172,12 @@ function executeBacktest(
         exitReason = 'TRAILING_STOP_RATCHET';
       }
       // Trend-Riding Exit 4: Fixed Take Profit Target
-      else if (candle.high >= openTrade.takeProfitPrice) {
+      else if (!isNewStrategy && candle.high >= openTrade.takeProfitPrice) {
         exitPrice = Math.max(candle.open, openTrade.takeProfitPrice);
         exitReason = 'TAKE_PROFIT_TARGET';
       }
       // Trend-Riding Exit 5: Max Hold Days
-      else if (config.maxHoldDays && openTrade.daysHeld >= config.maxHoldDays) {
+      else if (!isNewStrategy && config.maxHoldDays && openTrade.daysHeld >= config.maxHoldDays) {
         exitPrice = candle.close;
         exitReason = 'MAX_HOLD_REACHED';
       }
@@ -234,9 +242,23 @@ function executeBacktest(
         // Confluence Condition 5: Close > Cloud Top (No-chop breakout)
         const noChopMet = candle.close > cloudTop;
 
+        const isNewStrategy = config.entryRuleIds.includes('rule-ichimoku-bb-vol') || config.entryRuleIds.includes('rule-ichimoku-bb-vol-stocks') || config.entryRuleIds.includes('rule-ichimoku-bb-vol-xauusd');
+        const midBB = candle.middleBB ?? candle.sma20;
+        const upperBB = candle.upperBB;
+        const volMetrics = computeVolumeOutlierMetrics(candles, i, 20);
+        const isBBVolBuy = Boolean(
+          upperBB !== undefined &&
+          midBB !== undefined &&
+          candle.high >= upperBB &&
+          tenkan > midBB &&
+          kijun > midBB &&
+          volMetrics.volGreenAboveMA
+        );
+
         const isCci40Strategy = config.entryRuleIds.includes('rule-cci-40');
-        // If CCI (40) strategy selected: triggers on CCI (40) > 100 with bullish TK alignment & price above cloud
-        const isMasterLongEntry = isCci40Strategy
+        const isMasterLongEntry = isNewStrategy
+          ? isBBVolBuy
+          : isCci40Strategy
           ? (cci !== undefined && cci > 100 && (tenkan >= kijun || candle.close > cloudTop))
           : (tkCrossMet && trendMet && chikouMet && futureCloudMet && noChopMet);
 
@@ -249,9 +271,11 @@ function executeBacktest(
             const cost = (shares * actualEntryPrice) + commission;
             capital -= cost;
 
-            // Initial Dynamic Kumo Stop Loss at entry candle's Cloud Bottom
             const initialKumoStop = cloudBottom ?? (actualEntryPrice * 0.95);
             const takeProfitPrice = actualEntryPrice * (1 + config.takeProfitPct / 100);
+            const reasonText = isNewStrategy
+              ? `BUY (${getStrategyTimeframeLabel(ticker)}): Bar touched Upper BB ($${upperBB?.toFixed(2)}), T/K ($${tenkan.toFixed(2)}/$${kijun.toFixed(2)}) > Mid BB ($${midBB?.toFixed(2)}), Green Vol > MA20`
+              : `Ichimoku Trend Inception: TK Cross, Tenkan ($${tenkan.toFixed(2)}) & Kijun ($${kijun.toFixed(2)}) > Cloud ($${cloudTop.toFixed(2)}), Chikou Bullish, Future Cloud Green, Stoch %K (${(stochK ?? 50).toFixed(1)} > 50), CCI (${(cci ?? 0).toFixed(1)} > 50)`;
 
             openTrade = {
               entryDate: dateStr,
@@ -259,7 +283,7 @@ function executeBacktest(
               quantity: shares,
               peakPrice: actualEntryPrice,
               daysHeld: 0,
-              reason: `Ichimoku Trend Inception: TK Cross, Tenkan ($${tenkan.toFixed(2)}) & Kijun ($${kijun.toFixed(2)}) > Cloud ($${cloudTop.toFixed(2)}), Chikou Bullish, Future Cloud Green, Stoch %K (${stochK.toFixed(1)} > 50), CCI (${cci.toFixed(1)} > 50)`,
+              reason: reasonText,
               kumoStopPrice: initialKumoStop,
               trailingStopPrice: 0,
               takeProfitPrice,
@@ -427,18 +451,12 @@ export function runStockWalkForwardBacktest(
     return emptyWalkForwardResult(ticker, initialCapital, 'Insufficient Data For Walk-Forward Split (widen the dataset or shorten the holdout window)');
   }
 
-  // The real 8-pillar strategy family: 1D macro reference + 1HR entry, volume-confirmed.
-  const strategyDefs = getStrategyDefinitions('1D', '1HR', true);
+  const tfLabel = getStrategyTimeframeLabel(ticker);
+  const strategyDefs = getStrategyDefinitions('1D', tfLabel, true);
 
-  let bestInSample: StrategyPerformanceStats | null = null;
-  let bestDef = strategyDefs[0];
-  for (const def of strategyDefs) {
-    const stats = runSingleStrategyBacktest(def, inSampleEntry, inSampleMacro, initialCapital, 'PERCENT_OF_CAPITAL', positionSizePct);
-    if (!bestInSample || stats.compositeScore > bestInSample.compositeScore) {
-      bestInSample = stats;
-      bestDef = def;
-    }
-  }
+  // Use the new active Ichimoku + BB + Vol MA(20) strategy directly for in-sample vs out-of-sample validation
+  const bestDef = strategyDefs[0];
+  const bestInSample: StrategyPerformanceStats | null = runSingleStrategyBacktest(bestDef, inSampleEntry, inSampleMacro, initialCapital, 'PERCENT_OF_CAPITAL', positionSizePct);
 
   // Validate the SAME strategy (no re-selection) on the untouched holdout window.
   const oosStats = runSingleStrategyBacktest(bestDef, outOfSampleEntry, outOfSampleMacro, initialCapital, 'PERCENT_OF_CAPITAL', positionSizePct);

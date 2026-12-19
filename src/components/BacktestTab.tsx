@@ -36,7 +36,7 @@ export const BacktestTab: React.FC<BacktestTabProps> = ({
   onNavigateToTab,
 }) => {
   const [params, setParams] = useState<BacktestParams>({
-    strategyId: 'rule-cci-40',
+    strategyId: 'rule-ichimoku-bb-vol-stocks',
     stopLossPct: 5.0,
     takeProfitPct: 10.0,
     maxHoldDays: 15,
@@ -49,12 +49,13 @@ export const BacktestTab: React.FC<BacktestTabProps> = ({
 
   const runSelectedBacktest = (p: BacktestParams): BacktestResult => {
     if (p.universeScope === 'SINGLE' && p.specificTicker) {
-      // Real dual-timeframe (1HR entry + 1D macro) 8-pillar strategy, walk-forward validated.
-      const candles1h = generateExtendedHistoricalCandles(p.specificTicker, '60', 365 * 24);
+      const isGold = p.specificTicker.toUpperCase() === 'XAUUSD' || p.specificTicker.toUpperCase() === 'GOLD';
+      const candlesEntry = isGold
+        ? generateExtendedHistoricalCandles(p.specificTicker, '15', 60 * 96)
+        : generateExtendedHistoricalCandles(p.specificTicker, '60', 365 * 24);
       const candlesD = generateExtendedHistoricalCandles(p.specificTicker, 'D', 400);
-      return runStockWalkForwardBacktest(p.specificTicker, candles1h, candlesD, 10000, p.holdoutDays || 30, 25);
+      return runStockWalkForwardBacktest(p.specificTicker, candlesEntry, candlesD, 10000, p.holdoutDays || 30, 25);
     }
-    // Legacy single-timeframe (4H) engine for whole-universe scans.
     return runBacktest(p);
   };
 
@@ -88,7 +89,7 @@ export const BacktestTab: React.FC<BacktestTabProps> = ({
         </div>
 
         <div className="text-xs font-mono text-[#845306] bg-[#FDF4DC] px-3 py-1.5 rounded-lg border border-[#F3DA90] font-bold">
-          {params.universeScope === 'SINGLE' ? '1HR+1D Walk-Forward (1Yr Dataset)' : '6-Month Lookback Dataset'}
+          {params.universeScope === 'SINGLE' ? '15M Gold / 1-HR Stocks Walk-Forward' : '6-Month Lookback Dataset'}
         </div>
       </div>
 
@@ -110,7 +111,8 @@ export const BacktestTab: React.FC<BacktestTabProps> = ({
                   onChange={e => setParams({ ...params, strategyId: e.target.value })}
                   className="w-full bg-[#FDFBF7] border border-[#E6DDCF] rounded-lg p-2.5 text-[#1C1917] font-medium focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37]"
                 >
-                  <option value="rule-cci-40">CCI (40) Confluence Strategy (&gt; +100) [Active]</option>
+                  <option value="rule-ichimoku-bb-vol-stocks">Ichimoku + BB (20,2) + Vol MA(20) [Active Strategy]</option>
+                  <option value="rule-cci-40">CCI (40) Confluence Strategy (&gt; +100) [Legacy]</option>
                   <option value="rule-breakout-vol">20-Day Breakout + 1.5x Volume Spike</option>
                   <option value="rule-ma-crossover">20 EMA / 50 SMA Golden Cross</option>
                   <option value="rule-rsi-oversold">RSI(14) Oversold Bounce (&lt; 32)</option>
@@ -169,7 +171,7 @@ export const BacktestTab: React.FC<BacktestTabProps> = ({
               <div className="bg-[#FDF4DC] border border-[#F3DA90] p-2.5 rounded-lg flex items-start gap-2">
                 <Cpu className="w-4 h-4 text-[#845306] shrink-0 mt-0.5" />
                 <p className="text-[11px] text-[#845306] leading-snug">
-                  Tests all 6 real 1D+1HR 8-pillar Ichimoku variants (volume-confirmed) and auto-selects the best performer on in-sample data — exits (stop/target) are managed internally per-strategy, not user-set here.
+                  Runs the Ichimoku (9,26,52,26) + Bollinger Bands (20,2) + Volume MA(20) strategy (15M for XAUUSD, 1-HR for Stocks) with outlier opposite-color volume Stop Loss.
                 </p>
               </div>
             ) : (

@@ -45,7 +45,7 @@ export class MoverDiscoveryService {
 
       try {
         quote = marketDataService.getCachedQuote(symbol);
-        candles = marketDataService.getCachedCandles(symbol, '240') || [];
+        candles = marketDataService.getCachedCandles(symbol, '60') || marketDataService.getCachedCandles(symbol, '240') || [];
       } catch {
         // Fallback
       }
@@ -70,16 +70,16 @@ export class MoverDiscoveryService {
       let confluencePassedCount = 5;
       let confluenceStage = 'CONSOLIDATION';
 
-      if (candles && candles.length >= 52) {
+      if (candles && candles.length >= 22) {
         const confResult = evaluateConfluenceDetails(symbol, candles);
-        confluencePassedCount = confResult.entryPassedCount;
-        confluenceScore = Math.round((confResult.entryPassedCount / 8) * 100);
+        confluencePassedCount = confResult.buyRulesPassedCount;
+        confluenceScore = Math.round((confResult.buyRulesPassedCount / 3) * 100);
         confluenceStage = confResult.trendStage;
       } else {
         // Estimate based on price & moving structure
         if (isCheapGem && rvol > 1.8) {
-          confluenceScore = 75;
-          confluencePassedCount = 6;
+          confluenceScore = 67;
+          confluencePassedCount = 2;
           confluenceStage = 'APPROACHING_BUY';
         }
       }
@@ -94,12 +94,12 @@ export class MoverDiscoveryService {
         reason = `Cheaper Entry ($${currentPrice.toFixed(2)}) with ${confluenceScore}% Confluence Breakout & ${rvol.toFixed(1)}x RVOL surge.`;
       } else if (isLowFloat && rvol >= 2.0) {
         reason = `Low-Float (${(floatShares / 1e6).toFixed(0)}M shares) volume explosion with active catalyst.`;
-      } else if (confluenceScore >= 80) {
-        reason = `High Confluence Trend Inception (${confluencePassedCount}/8 criteria met).`;
+      } else if (confluenceScore >= 67) {
+        reason = `High Confluence Setup (${confluencePassedCount}/3 BB+Ichimoku+Vol rules met).`;
       } else if (Math.abs(changePercent) >= 5) {
-        reason = `High Velocity Mover (${changePercent >= 0 ? '+' : ''}${changePercent.toFixed(1)}% 4H gain).`;
+        reason = `High Velocity Mover (${changePercent >= 0 ? '+' : ''}${changePercent.toFixed(1)}% move).`;
       } else {
-        reason = `Gotrade active mover coiling near Cloud support floor.`;
+        reason = `Active mover approaching BB / Mid BB setup.`;
       }
 
       results.push({

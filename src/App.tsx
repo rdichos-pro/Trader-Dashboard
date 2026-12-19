@@ -260,8 +260,14 @@ export default function App() {
   const [chartCandles, setChartCandles] = useState<Candle[]>([]);
   const [isLoadingCandles, setIsLoadingCandles] = useState<boolean>(false);
 
-  // Entry Signal Rules & Alerts
+  // Entry Signal Rules & Alerts (auto-upgrade from legacy rules if stored)
   const [rules, setRules] = usePersistedState<SignalRuleConfig[]>('trader_rules', DEFAULT_RULES);
+  useEffect(() => {
+    const hasNewRule = Array.isArray(rules) && rules.some(r => r.id.startsWith('rule-ichimoku-bb-vol'));
+    if (!hasNewRule) {
+      setRules(DEFAULT_RULES);
+    }
+  }, [rules, setRules]);
   const [alerts, setAlerts] = useState<SignalAlert[]>([]);
   const [xauusdSignals, setXauusdSignals] = useState<any[]>([]);
   const [maxAlertsPerSession, setMaxAlertsPerSession] = usePersistedState<number>('trader_max_alerts', 15);
@@ -453,13 +459,15 @@ export default function App() {
         freshlyFired.forEach(alert => {
           const isBuy = alert.signal === 'BUY';
           const isWarn = alert.signal === 'WARN';
+          const isGoldAlert = alert.ticker.toUpperCase() === 'XAUUSD' || alert.ticker.toUpperCase() === 'GOLD';
+          const tfLabel = isGoldAlert ? '15M' : '1-HR';
           const title = isBuy
-            ? `🚨 LONG ENTRY CONFIRMED: ${alert.ticker} (4H Closed Candle)`
+            ? `LONG ENTRY CONFIRMED: ${alert.ticker} (${tfLabel} Closed Candle)`
             : isWarn
             ? (alert.direction === 'BULLISH'
-                ? `⚡ ALMOST A BUY: ${alert.ticker} (4H Setup Coiling)`
-                : `⚠️ APPROACHING SELL: ${alert.ticker} (4H Breakdown Warning)`)
-            : `🔻 BEARISH EXIT CONFIRMED: ${alert.ticker} (4H Closed Candle)`;
+                ? `NEAR BUY: ${alert.ticker} (${tfLabel} 2/3 Rules Met)`
+                : `OUTLIER SL ALERT: ${alert.ticker} (${tfLabel} Volume Outlier)`)
+            : `SELL / EXIT CONFIRMED: ${alert.ticker} (${tfLabel} Closed Candle)`;
 
           sendSystemNotification(title, {
             body: alert.reason,
@@ -501,6 +509,7 @@ export default function App() {
         'trader_watchlist',
         'trader_max_alerts',
         'tv_default_studies',
+        'tv_default_studies_v2',
       ];
       keysToClear.forEach(key => localStorage.removeItem(key));
 

@@ -30,6 +30,7 @@ import { Candle, Position, TickerQuote } from '../types/trading';
 import { formatCompactNumber, formatCurrency, formatDate, formatPercent } from '../utils/formatters';
 import { usePersistedState } from '../utils/usePersistedState';
 import { DEFAULT_STRATEGY_STUDIES, formatTradingViewSymbol, TradingViewWidget } from './TradingViewWidget';
+import { StrategyChartWidget } from './StrategyChartWidget';
 import { PositionForecastDrawer } from './PositionForecastDrawer';
 
 export interface AvailableIndicator {
@@ -60,7 +61,19 @@ export const TECHNICAL_INDICATORS: AvailableIndicator[] = [
 
 export const INDICATOR_PRESETS = [
   { 
-    name: 'EMA (20 & 50) + CCI + Ichimoku + Vol (Default)', 
+    name: 'Ichimoku + BB (20,2) + Vol MA(20) [Active Strategy]', 
+    studies: [
+      'IchimokuCloud@tv-basicstudies',
+      'BB@tv-basicstudies',
+      'Volume@tv-basicstudies',
+    ] 
+  },
+  { 
+    name: 'Ichimoku Cloud + Volume', 
+    studies: ['Volume@tv-basicstudies', 'IchimokuCloud@tv-basicstudies'] 
+  },
+  { 
+    name: 'EMA (20 & 50) + CCI + Ichimoku + Vol (Legacy)', 
     studies: [
       'Volume@tv-basicstudies',
       'IchimokuCloud@tv-basicstudies',
@@ -72,21 +85,6 @@ export const INDICATOR_PRESETS = [
   { 
     name: 'Dual EMA Trend (EMA 20 & 50 + Volume)', 
     studies: ['Volume@tv-basicstudies', 'EMA20@tv-basicstudies', 'EMA50@tv-basicstudies'] 
-  },
-  { 
-    name: 'Ichimoku Cloud + Volume', 
-    studies: ['Volume@tv-basicstudies', 'IchimokuCloud@tv-basicstudies'] 
-  },
-  { 
-    name: 'With Stochastic Oscillator', 
-    studies: [
-      'Volume@tv-basicstudies',
-      'IchimokuCloud@tv-basicstudies',
-      'EMA20@tv-basicstudies',
-      'EMA50@tv-basicstudies',
-      'CCI@tv-basicstudies',
-      'Stochastic@tv-basicstudies'
-    ] 
   },
   { name: 'Standard (RSI + EMA + Vol)', studies: ['Volume@tv-basicstudies', 'RSI@tv-basicstudies', 'EMA20@tv-basicstudies'] },
   { name: 'Pure Price Action (Volume Only)', studies: ['Volume@tv-basicstudies'] },
@@ -117,7 +115,8 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
   watchlistSymbols = [],
   openPositions = [],
 }) => {
-  const [activeInterval, setActiveInterval] = useState<string>('240'); // Default to '240' (4 Hours)
+  const isGold = selectedSymbol.toUpperCase() === 'XAUUSD' || selectedSymbol.toUpperCase() === 'GOLD';
+  const [activeInterval, setActiveInterval] = useState<string>(isGold ? '15' : '60'); // Default: 15m for XAUUSD, 1-HR for Stocks
   const [chartHeight, setChartHeight] = useState<string>('calc(100vh - 195px)'); // Occupy full tab height by default
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchFocused, setIsSearchFocused] = useState(false);
@@ -131,6 +130,7 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
   const [secondSymbol, setSecondSymbol] = usePersistedState<string>('chart_studio_symbol_2', 'SPY');
   const [secondInterval, setSecondInterval] = usePersistedState<string>('chart_studio_interval_2', '15');
   const [showDrawingTools, setShowDrawingTools] = usePersistedState<boolean>('chart_show_drawing_tools', true);
+  const [chartEngine, setChartEngine] = usePersistedState<'native' | 'tradingview'>('chart_studio_engine_v1', 'native');
   const [showForecastTool, setShowForecastTool] = useState<boolean>(false);
 
   // Active Pane Target for ticker selection: 1 (Top/Left) or 2 (Bottom/Right)
@@ -140,27 +140,13 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
   // timeframes of the same chart) unless they deliberately split off a comparison symbol.
   const [linkPanes, setLinkPanes] = usePersistedState<boolean>('chart_studio_link_panes', true);
 
-  // Persistent strategy indicator settings across all stocks and sessions
-  const [defaultStudies, setDefaultStudies] = usePersistedState<string[]>('tv_default_studies', DEFAULT_STRATEGY_STUDIES);
+  // Persistent strategy indicator settings across all stocks and sessions (v2: Ichimoku + BB (20,2) + Vol MA(20))
+  const [defaultStudies, setDefaultStudies] = usePersistedState<string[]>('tv_default_studies_v2', DEFAULT_STRATEGY_STUDIES);
 
-  // Auto-migrate to user-requested default indicators: EMA 20 & 50 + CCI + Ichimoku + Vol (remove Stochastic as default)
+  // Sync default strategy timeframe when switching between XAUUSD (15m) and Stocks (1H)
   useEffect(() => {
-    setDefaultStudies(prev => {
-      const arr = Array.isArray(prev) ? prev : DEFAULT_STRATEGY_STUDIES;
-      const hasStoch = arr.includes('Stochastic@tv-basicstudies');
-      const lacksEMA20 = !arr.includes('EMA20@tv-basicstudies');
-      if (hasStoch || lacksEMA20) {
-        const cleaned = arr.filter(id => id !== 'Stochastic@tv-basicstudies' && id !== 'CommodityChannelIndex@tv-basicstudies');
-        if (!cleaned.includes('Volume@tv-basicstudies')) cleaned.unshift('Volume@tv-basicstudies');
-        if (!cleaned.includes('IchimokuCloud@tv-basicstudies')) cleaned.push('IchimokuCloud@tv-basicstudies');
-        if (!cleaned.includes('EMA20@tv-basicstudies')) cleaned.push('EMA20@tv-basicstudies');
-        if (!cleaned.includes('EMA50@tv-basicstudies')) cleaned.push('EMA50@tv-basicstudies');
-        if (!cleaned.includes('CCI@tv-basicstudies')) cleaned.push('CCI@tv-basicstudies');
-        return cleaned;
-      }
-      return arr;
-    });
-  }, [setDefaultStudies]);
+    setActiveInterval(isGold ? '15' : '60');
+  }, [isGold]);
 
   const toggleStudy = (studyId: string) => {
     setDefaultStudies(prev => {
@@ -502,19 +488,47 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
               <span>Forecast Tool</span>
             </button>
 
+            {/* Chart Engine Toggle: Native Custom Strategy Chart (persistent lines) vs TradingView */}
+            <div className="bg-[#0B0E14] p-1 rounded-lg border border-slate-800 flex items-center text-xs font-mono">
+              <button
+                onClick={() => setChartEngine('native')}
+                title="Built-in chart with persistent custom Ichimoku, BB & Vol MA(20) line colors"
+                className={`px-2 py-1 rounded text-[11px] font-bold transition-colors ${
+                  chartEngine === 'native'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Strategy Chart
+              </button>
+              <button
+                onClick={() => setChartEngine('tradingview')}
+                title="TradingView embedded chart with drawing tools"
+                className={`px-2 py-1 rounded text-[11px] font-bold transition-colors ${
+                  chartEngine === 'tradingview'
+                    ? 'bg-slate-700 text-white shadow'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                TradingView
+              </button>
+            </div>
+
             {/* Native TradingView Drawing Tools Toolbar Toggle */}
-            <button
-              onClick={() => setShowDrawingTools(!showDrawingTools)}
-              title="Toggle TradingView's left drawing toolbar (includes native Long Position and Short Position tools, Fibonacci, Trendlines)"
-              className={`px-2.5 py-1.5 rounded-lg text-xs font-mono transition-colors flex items-center gap-1.5 ${
-                showDrawingTools
-                  ? 'bg-amber-950/80 border border-amber-500/60 text-amber-300 font-bold'
-                  : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              <Pencil className="w-3.5 h-3.5" />
-              <span>Drawing Bar: {showDrawingTools ? 'ON' : 'OFF'}</span>
-            </button>
+            {chartEngine === 'tradingview' && (
+              <button
+                onClick={() => setShowDrawingTools(!showDrawingTools)}
+                title="Toggle TradingView's left drawing toolbar (includes native Long Position and Short Position tools, Fibonacci, Trendlines)"
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-mono transition-colors flex items-center gap-1.5 ${
+                  showDrawingTools
+                    ? 'bg-amber-950/80 border border-amber-500/60 text-amber-300 font-bold'
+                    : 'bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Drawing Bar: {showDrawingTools ? 'ON' : 'OFF'}</span>
+              </button>
+            )}
 
             {/* Chart Height / Canvas Size Controls (when in single view) */}
             {chartLayout === 'single' && (
@@ -681,7 +695,7 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
             </span>
             <button
               onClick={resetToDefault}
-              title="Reset default indicators to Volume + RSI + EMA"
+              title="Reset default indicators to Ichimoku + BB (20,2) + Vol MA(20)"
               className="text-slate-500 hover:text-slate-300 underline text-[10px] flex items-center gap-0.5"
             >
               <RotateCcw className="w-2.5 h-2.5" /> Reset
@@ -713,18 +727,27 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
         />
       )}
 
-      {/* Main Interactive TradingView Advanced Chart Canvas Layouts */}
+      {/* Main Interactive Chart Canvas Layouts */}
       {chartLayout === 'single' && (
         <div className="w-full relative">
-          <TradingViewWidget
-            symbol={selectedSymbol}
-            interval={activeInterval}
-            theme="dark"
-            hideSideToolbar={!showDrawingTools} // Uses Drawing Bar state so users can use native Long/Short position tool
-            hideTopToolbar={false}
-            containerHeight={chartHeight}
-            studies={defaultStudies}
-          />
+          {chartEngine === 'native' ? (
+            <StrategyChartWidget
+              symbol={selectedSymbol}
+              interval={activeInterval}
+              candles={activeInterval === (isGold ? '15' : '60') && candles && candles.length > 0 ? candles : undefined}
+              containerHeight={chartHeight}
+            />
+          ) : (
+            <TradingViewWidget
+              symbol={selectedSymbol}
+              interval={activeInterval}
+              theme="dark"
+              hideSideToolbar={!showDrawingTools} // Uses Drawing Bar state so users can use native Long/Short position tool
+              hideTopToolbar={false}
+              containerHeight={chartHeight}
+              studies={defaultStudies}
+            />
+          )}
         </div>
       )}
 
@@ -778,17 +801,25 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
                 ))}
               </div>
             </div>
-            <TradingViewWidget
-              key={`tv_vsplit_top_${selectedSymbol}_${activeInterval}`}
-              containerId="tv_chart_studio_pane_top"
-              symbol={selectedSymbol}
-              interval={activeInterval}
-              theme="dark"
-              hideSideToolbar={!showDrawingTools}
-              hideTopToolbar={false}
-              containerHeight="520px"
-              studies={defaultStudies}
-            />
+            {chartEngine === 'native' ? (
+              <StrategyChartWidget
+                symbol={selectedSymbol}
+                interval={activeInterval}
+                containerHeight="520px"
+              />
+            ) : (
+              <TradingViewWidget
+                key={`tv_vsplit_top_${selectedSymbol}_${activeInterval}`}
+                containerId="tv_chart_studio_pane_top"
+                symbol={selectedSymbol}
+                interval={activeInterval}
+                theme="dark"
+                hideSideToolbar={!showDrawingTools}
+                hideTopToolbar={false}
+                containerHeight="520px"
+                studies={defaultStudies}
+              />
+            )}
           </div>
 
           {/* Bottom Chart Pane */}
@@ -867,17 +898,25 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
                 ))}
               </div>
             </div>
-            <TradingViewWidget
-              key={`tv_vsplit_bottom_${secondSymbol}_${secondInterval}`}
-              containerId="tv_chart_studio_pane_bottom"
-              symbol={secondSymbol}
-              interval={secondInterval}
-              theme="dark"
-              hideSideToolbar={!showDrawingTools}
-              hideTopToolbar={false}
-              containerHeight="520px"
-              studies={defaultStudies}
-            />
+            {chartEngine === 'native' ? (
+              <StrategyChartWidget
+                symbol={secondSymbol}
+                interval={secondInterval}
+                containerHeight="520px"
+              />
+            ) : (
+              <TradingViewWidget
+                key={`tv_vsplit_bottom_${secondSymbol}_${secondInterval}`}
+                containerId="tv_chart_studio_pane_bottom"
+                symbol={secondSymbol}
+                interval={secondInterval}
+                theme="dark"
+                hideSideToolbar={!showDrawingTools}
+                hideTopToolbar={false}
+                containerHeight="520px"
+                studies={defaultStudies}
+              />
+            )}
           </div>
         </div>
       )}
@@ -925,17 +964,25 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
                 ))}
               </div>
             </div>
-            <TradingViewWidget
-              key={`tv_hsplit_left_${selectedSymbol}_${activeInterval}`}
-              containerId="tv_chart_studio_pane_left"
-              symbol={selectedSymbol}
-              interval={activeInterval}
-              theme="dark"
-              hideSideToolbar={!showDrawingTools}
-              hideTopToolbar={false}
-              containerHeight="680px"
-              studies={defaultStudies}
-            />
+            {chartEngine === 'native' ? (
+              <StrategyChartWidget
+                symbol={selectedSymbol}
+                interval={activeInterval}
+                containerHeight="680px"
+              />
+            ) : (
+              <TradingViewWidget
+                key={`tv_hsplit_left_${selectedSymbol}_${activeInterval}`}
+                containerId="tv_chart_studio_pane_left"
+                symbol={selectedSymbol}
+                interval={activeInterval}
+                theme="dark"
+                hideSideToolbar={!showDrawingTools}
+                hideTopToolbar={false}
+                containerHeight="680px"
+                studies={defaultStudies}
+              />
+            )}
           </div>
 
           {/* Right Column Pane */}
@@ -988,17 +1035,25 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
                 ))}
               </div>
             </div>
-            <TradingViewWidget
-              key={`tv_hsplit_right_${secondSymbol}_${secondInterval}`}
-              containerId="tv_chart_studio_pane_right"
-              symbol={secondSymbol}
-              interval={secondInterval}
-              theme="dark"
-              hideSideToolbar={!showDrawingTools}
-              hideTopToolbar={false}
-              containerHeight="680px"
-              studies={defaultStudies}
-            />
+            {chartEngine === 'native' ? (
+              <StrategyChartWidget
+                symbol={secondSymbol}
+                interval={secondInterval}
+                containerHeight="680px"
+              />
+            ) : (
+              <TradingViewWidget
+                key={`tv_hsplit_right_${secondSymbol}_${secondInterval}`}
+                containerId="tv_chart_studio_pane_right"
+                symbol={secondSymbol}
+                interval={secondInterval}
+                theme="dark"
+                hideSideToolbar={!showDrawingTools}
+                hideTopToolbar={false}
+                containerHeight="680px"
+                studies={defaultStudies}
+              />
+            )}
           </div>
         </div>
       )}

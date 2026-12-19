@@ -92,7 +92,7 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'charts', label: 'Charts' },
     { id: 'news', label: 'News & Catalysts' },
     { id: 'backtest', label: 'Backtesting' },
-    { id: 'xauusd', label: 'XAUUSD Daytrade', badge: '1m / 5m / 15m', isGold: true },
+    { id: 'xauusd', label: 'XAUUSD Daytrade', badge: '15m', isGold: true },
     { id: 'paper', label: 'Paper Trading' },
   ];
 

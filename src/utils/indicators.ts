@@ -503,9 +503,10 @@ export function enrichCandlesWithIndicators(candles: Candle[]): Candle[] {
   const ema20 = calculateEMA(closes, 20);
   const rsi14 = calculateRSI(closes, 14);
   const highestHigh20 = calculateHighestHigh(highs, 20);
+  const avgVolume20 = calculateAverageVolume(volumes, 20);
   const avgVolume30 = calculateAverageVolume(volumes, 30);
   const { macdLine, signalLine, histogram } = calculateMACD(closes);
-  const { upper, lower } = calculateBollingerBands(closes, 20, 2);
+  const { middle: middleBB, upper, lower } = calculateBollingerBands(closes, 20, 2);
 
   return sorted.map((c, i) => {
     const rawA = ichimoku.rawSenkouA[i];
@@ -514,6 +515,7 @@ export function enrichCandlesWithIndicators(candles: Candle[]): Candle[] {
     const isFutureGreen = rawA !== undefined && rawB !== undefined ? rawA > rawB : false;
     const isChikouBull = pastClose !== undefined ? c.close > pastClose : false;
     const isChikouBear = pastClose !== undefined ? c.close < pastClose : false;
+    const isGreenCandle = c.close >= c.open;
 
     return {
       ...c,
@@ -541,12 +543,15 @@ export function enrichCandlesWithIndicators(candles: Candle[]): Candle[] {
       ema20: ema20[i],
       rsi14: rsi14[i],
       highestHigh20: highestHigh20[i],
+      avgVolume20: avgVolume20[i],
       avgVolume30: avgVolume30[i],
       macd: macdLine[i],
       macdSignal: signalLine[i],
       macdHist: histogram[i],
       upperBB: upper[i],
+      middleBB: middleBB[i],
       lowerBB: lower[i],
+      isGreenCandle,
     };
   });
 }
@@ -592,3 +597,96 @@ export function parseFinnhubCandles(raw: FinnhubCandleResponse): Candle[] {
 
   return enrichCandlesWithIndicators(sortedCandles);
 }
+
+/**
+ * Returns true if the ticker represents spot gold (XAUUSD / GOLD).
+ */
+export function isGoldTicker(symbol?: string): boolean {
+  if (!symbol) return false;
+  const clean = symbol.toUpperCase().trim();
+  return clean === 'XAUUSD' || clean === 'GOLD' || clean === 'OANDA:XAUUSD' || clean === 'OANDA:XAU_USD';
+}
+
+/**
+ * Strategy execution timeframe per user specification:
+ * - XAUUSD / GOLD: 15-minute ('15')
+ * - Stocks: 1-Hour ('60')
+ */
+export function getStrategyResolution(symbol?: string): '15' | '60' {
+  return isGoldTicker(symbol) ? '15' : '60';
+}
+
+export function getStrategyTimeframeLabel(symbol?: string): '15M' | '1-HR' {
+  return isGoldTicker(symbol) ? '15M' : '1-HR';
+}
+
+export interface VolumeOutlierResult {
+  volMA20: number;
+  volumeRatio: number;
+  isGreen: boolean;
+  volAboveMA: boolean;
+  volGreenAboveMA: boolean;
+  volRedAboveMA: boolean;
+  maxPrevGreenVol: number;
+  maxPrevRedVol: number;
+  /** BUY SL: Red bar with volume > MA(20) AND greater than previous Green volumes (outlier) */
+  isRedOutlierSL: boolean;
+  /** SELL SL: Green bar with volume > MA(20) AND greater than previous Red volumes (outlier) */
+  isGreenOutlierSL: boolean;
+}
+
+/**
+ * Evaluates Volume MA(20) and Red/Green Outlier Volume Stop Loss rules at index `idx`.
+ * Compares the current candle's volume against the trailing `lookback` bars (or from `startIdx`
+ * when evaluating an active open trade).
+ */
+export function computeVolumeOutlierMetrics(
+  candles: Candle[],
+  idx: number,
+  lookback: number = 20,
+  startIdx?: number
+): VolumeOutlierResult {
+  const c = candles[idx];
+  const vol = c?.volume ?? 0;
+  const volMA20 = c?.avgVolume20 ?? vol;
+  const isGreen = c ? c.close >= c.open : true;
+  const volAboveMA = volMA20 > 0 ? vol > volMA20 : vol > 0;
+  const volGreenAboveMA = isGreen && volAboveMA;
+  const volRedAboveMA = !isGreen && volAboveMA;
+
+  const from = startIdx !== undefined ? Math.max(0, startIdx) : Math.max(0, idx - lookback);
+  let maxPrevGreenVol = 0;
+  let maxPrevRedVol = 0;
+
+  for (let j = from; j < idx; j++) {
+    const bar = candles[j];
+    if (!bar) continue;
+    if (bar.close >= bar.open) {
+      if (bar.volume > maxPrevGreenVol) maxPrevGreenVol = bar.volume;
+    } else {
+      if (bar.volume > maxPrevRedVol) maxPrevRedVol = bar.volume;
+    }
+  }
+
+  // Fallback: if no prior green/red bars exist inside the window, compare against volMA20
+  const greenBenchmark = maxPrevGreenVol > 0 ? maxPrevGreenVol : volMA20;
+  const redBenchmark = maxPrevRedVol > 0 ? maxPrevRedVol : volMA20;
+
+  const isRedOutlierSL = volRedAboveMA && vol > greenBenchmark;
+  const isGreenOutlierSL = volGreenAboveMA && vol > redBenchmark;
+  const volumeRatio = volMA20 > 0 ? Number((vol / volMA20).toFixed(2)) : 1;
+
+  return {
+    volMA20,
+    volumeRatio,
+    isGreen,
+    volAboveMA,
+    volGreenAboveMA,
+    volRedAboveMA,
+    maxPrevGreenVol,
+    maxPrevRedVol,
+    isRedOutlierSL,
+    isGreenOutlierSL,
+  };
+}
+
