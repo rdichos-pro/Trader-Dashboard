@@ -33,12 +33,12 @@ import {
 import { TickerQuote, Candle } from '../types/trading';
 import { formatCurrency, formatPercent } from '../utils/formatters';
 import { marketDataService } from '../services/marketDataService';
-import { calculateIchimoku, calculateStochastic, calculateCCI } from '../utils/indicators';
+import { enrichCandlesWithIndicators } from '../utils/indicators';
 
 export interface ConfluenceCheck3Tier {
-  ichimoku: boolean; // Tenkan > Kijun & both above cloud
-  cci: boolean;      // CCI(40) > 100
-  stoch: boolean;    // Stoch(12,3,3) Main > Signal & > 80
+  ichimoku: boolean; // Ichimoku T/K > Mid BB (BUY) / < Mid BB (SELL)
+  cci: boolean;      // Slot 2: Bar touches Upper BB (BUY) / Lower BB (SELL)
+  stoch: boolean;    // Slot 3: Green Vol > Vol MA(20) (BUY) / Vol > Vol MA(20) (SELL)
 }
 
 export interface JournalRow {
@@ -441,29 +441,24 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
             const candles3 = await marketDataService.getCandles(row.ticker, '1Y', tf3Res);
 
             const evalTf = (candles: Candle[]) => {
-              if (candles.length < 5) return { ichimoku: false, cci: false, stoch: false };
-              const highs = candles.map(c => c.high);
-              const lows = candles.map(c => c.low);
-              const closes = candles.map(c => c.close);
-              const ich = calculateIchimoku(highs, lows, closes, 9, 26, 52, 26);
-              const stoch = calculateStochastic(highs, lows, closes, 12, 3, 3);
-              const cci = calculateCCI(highs, lows, closes, 40);
+              if (candles.length < 22) return { ichimoku: false, cci: false, stoch: false };
+              const enriched = enrichCandlesWithIndicators(candles);
+              const lastIdx = enriched.length >= 2 ? enriched.length - 2 : enriched.length - 1;
+              const bar = enriched[lastIdx];
 
-              const lastIdx = candles.length >= 2 ? candles.length - 2 : candles.length - 1;
-              const t = ich.tenkan[lastIdx] ?? closes[lastIdx];
-              const k = ich.kijun[lastIdx] ?? closes[lastIdx];
-              const cTop = ich.cloudTop[lastIdx] ?? Math.max(t, k);
-              const cBot = ich.cloudBottom[lastIdx] ?? Math.min(t, k);
-              const c = closes[lastIdx];
+              const t = bar.tenkan ?? bar.close;
+              const k = bar.kijun ?? bar.close;
+              const midBB = bar.middleBB ?? bar.close;
+              const upperBB = bar.upperBB ?? bar.close;
+              const volMA20 = bar.avgVolume20 ?? 0;
+              const isGreen = bar.isGreenCandle ?? (bar.close >= bar.open);
 
-              const ichPass = t > k && t > cTop && k > cTop;
-              const cciVal = cci[lastIdx] ?? 0;
-              const cciPass = cciVal > 100;
-              const sk = stoch.stochK[lastIdx] ?? 50;
-              const sd = stoch.stochD[lastIdx] ?? 50;
-              const stochPass = sk > sd && sk > 80;
+              // BUY 3-tier checklist (stored on existing keys for localStorage compatibility)
+              const ichPass = t > midBB && k > midBB;
+              const bbTouchPass = bar.high >= upperBB;
+              const volPass = isGreen && volMA20 > 0 && bar.volume > volMA20;
 
-              return { ichimoku: ichPass, cci: cciPass, stoch: stochPass };
+              return { ichimoku: ichPass, cci: bbTouchPass, stoch: volPass };
             };
 
             return {
@@ -519,7 +514,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
 
   // Export CSV
   const handleExportCsv = () => {
-    const headers = ['STOCK', 'DATE', 'AMOUNT', 'ENTRY', 'SL', 'CURRENT_PRICE', 'PNL_DOLLARS', '1_HR_ICHIMOKU', '1_HR_CCI', '1_HR_STOCH', '4_HR_ICHIMOKU', '4_HR_CCI', '4_HR_STOCH', 'DAILY_ICHIMOKU', 'DAILY_CCI', 'DAILY_STOCH', 'NOTES'];
+    const headers = ['STOCK', 'DATE', 'AMOUNT', 'ENTRY', 'SL', 'CURRENT_PRICE', 'PNL_DOLLARS', 'TF1_ICHI_TK', 'TF1_BB_TOUCH', 'TF1_VOL_MA20', 'TF2_ICHI_TK', 'TF2_BB_TOUCH', 'TF2_VOL_MA20', 'TF3_ICHI_TK', 'TF3_BB_TOUCH', 'TF3_VOL_MA20', 'NOTES'];
     const rows = activeRows.map(r => {
       const q = quotesMap.get(r.ticker);
       const curr = q ? q.price : r.entryPrice;
@@ -588,7 +583,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
               </span>
             </div>
             <p className="text-xs text-[#78716C] mt-0.5">
-              Live spreadsheet tracker with 3-tier confluence checkboxes (☁️ Ichimoku, 📊 CCI 40, ⚡ Stoch 12,3,3) across 3 simultaneous timeframes.
+              Live spreadsheet tracker with 3-tier confluence checkboxes (☁️ Ichimoku T/K, 🟠 BB Touch, 📊 Vol &gt; MA 20) — primary timeframe 15M for XAUUSD, 1-HR for Stocks.
             </p>
           </div>
         </div>
@@ -645,7 +640,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
             onClick={handleAutoEvaluateLive}
             disabled={isEvaluatingLive}
             className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#FDF4DC] hover:bg-[#FBECC4] text-[#845306] border border-[#F3DA90] font-bold text-xs transition-colors disabled:opacity-50"
-            title="Auto-scan live candles to populate Ichimoku, CCI & Stoch checkboxes"
+            title="Auto-scan closed candles to populate Ichimoku T/K, BB Touch & Vol MA(20) checkboxes"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isEvaluatingLive ? 'animate-spin' : ''}`} />
             <span>{isEvaluatingLive ? 'Scanning...' : 'Auto-Check Live'}</span>
@@ -737,14 +732,14 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
 
         {showStrategyReference && (
           <div className="p-4 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs font-sans">
-            {/* Table 1: STRATEGY FOR XAUUSD / BTCUSD / XAGUSD */}
+            {/* Table 1: STRATEGY FOR XAUUSD / METALS */}
             <div className="bg-[#FFFDF7] border border-[#E6DDCF] rounded-lg p-3.5 space-y-2.5">
               <div className="flex items-center justify-between border-b border-[#E6DDCF] pb-2">
                 <span className="font-bold text-[#845306] uppercase tracking-wide flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-amber-500"></span>
-                  STRATEGY for XAUUSD &amp; CRYPTO / METALS
+                  STRATEGY for XAUUSD (GOLD)
                 </span>
-                <span className="text-[10px] text-[#78716C] font-mono">Suggested: XAU (1,5,15m) • BTC (1,5,15m) • XAG (5,15,30m)</span>
+                <span className="text-[10px] text-[#78716C] font-mono">Primary Timeframe: 15-MIN</span>
               </div>
 
               <div className="overflow-x-auto">
@@ -759,29 +754,29 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                   </thead>
                   <tbody className="divide-y divide-[#EFE8DC] font-mono">
                     <tr>
-                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">ICHIMOKU</td>
-                      <td className="py-1.5 px-2 text-[#78716C]">1, 5, 15 MIN</td>
-                      <td className="py-1.5 px-2 text-emerald-700">Tenkan &gt; Kijun; both &gt; cloud</td>
-                      <td className="py-1.5 px-2 text-rose-700">Tenkan &lt; Kijun; both &gt; cloud (or &lt; cloud)</td>
+                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">ICHIMOKU (9,26,52,26)</td>
+                      <td className="py-1.5 px-2 text-[#78716C]">15-MIN</td>
+                      <td className="py-1.5 px-2 text-emerald-700">T &amp; K above Mid BB</td>
+                      <td className="py-1.5 px-2 text-rose-700">T &amp; K below Mid BB</td>
                     </tr>
                     <tr>
-                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">CCI (40)</td>
-                      <td className="py-1.5 px-2 text-[#78716C]">1, 5, 15 MIN</td>
-                      <td className="py-1.5 px-2 text-emerald-700">above 100</td>
-                      <td className="py-1.5 px-2 text-rose-700">below -100</td>
+                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">BB (20, 2)</td>
+                      <td className="py-1.5 px-2 text-[#78716C]">15-MIN</td>
+                      <td className="py-1.5 px-2 text-emerald-700">Bar touches Upper BB</td>
+                      <td className="py-1.5 px-2 text-rose-700">Bar touches Lower BB</td>
                     </tr>
                     <tr>
-                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">STOCH (12,3,3)</td>
-                      <td className="py-1.5 px-2 text-[#78716C]">1, 5, 15 MIN</td>
-                      <td className="py-1.5 px-2 text-emerald-700">Main &gt; Signal; above 80</td>
-                      <td className="py-1.5 px-2 text-rose-700">Main &lt; Signal; below 20</td>
+                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">VOL (MA 20)</td>
+                      <td className="py-1.5 px-2 text-[#78716C]">15-MIN</td>
+                      <td className="py-1.5 px-2 text-emerald-700">Green Vol &gt; MA(20)</td>
+                      <td className="py-1.5 px-2 text-rose-700">Vol &gt; MA(20)</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
 
               <div className="bg-[#FDF4DC] border border-[#F3DA90] rounded p-2 text-[10px] text-[#845306]">
-                <strong>Execution &amp; SL:</strong> All rules must align simultaneously on candle close. Stop Loss placed at the <strong>bottom of the bar close after Tenkan-Kijun crossover</strong> (top for sell).
+                <strong>Outlier Volume SL (15M):</strong> BUY SL = Red Vol &gt; MA(20) &amp; greater than previous Green Vols. SELL SL = Green Vol &gt; MA(20) &amp; greater than previous Red Vols.
               </div>
             </div>
 
@@ -792,7 +787,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                   <span className="w-2 h-2 rounded-full bg-amber-500"></span>
                   STRATEGY for STOCKS (EQUITIES)
                 </span>
-                <span className="text-[10px] text-[#78716C] font-mono">Timeframes: 1-HR, 4-HR, 1-DAY</span>
+                <span className="text-[10px] text-[#78716C] font-mono">Primary Timeframe: 1-HR</span>
               </div>
 
               <div className="overflow-x-auto">
@@ -807,29 +802,29 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                   </thead>
                   <tbody className="divide-y divide-[#EFE8DC] font-mono">
                     <tr>
-                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">ICHIMOKU</td>
-                      <td className="py-1.5 px-2 text-[#78716C]">1-HR, 4-HR, 1-DAY</td>
-                      <td className="py-1.5 px-2 text-emerald-700">Tenkan &gt; Kijun; both &gt; cloud</td>
-                      <td className="py-1.5 px-2 text-rose-700">Tenkan &lt; Kijun; both &gt; cloud (or &lt; cloud)</td>
+                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">ICHIMOKU (9,26,52,26)</td>
+                      <td className="py-1.5 px-2 text-[#78716C]">1-HR</td>
+                      <td className="py-1.5 px-2 text-emerald-700">T &amp; K above Mid BB</td>
+                      <td className="py-1.5 px-2 text-rose-700">T &amp; K below Mid BB</td>
                     </tr>
                     <tr>
-                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">CCI (40)</td>
-                      <td className="py-1.5 px-2 text-[#78716C]">1-HR, 4-HR, 1-DAY</td>
-                      <td className="py-1.5 px-2 text-emerald-700">above 100</td>
-                      <td className="py-1.5 px-2 text-rose-700">below -100</td>
+                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">BB (20, 2)</td>
+                      <td className="py-1.5 px-2 text-[#78716C]">1-HR</td>
+                      <td className="py-1.5 px-2 text-emerald-700">Bar touches Upper BB</td>
+                      <td className="py-1.5 px-2 text-rose-700">Bar touches Lower BB</td>
                     </tr>
                     <tr>
-                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">STOCH (12,3,3)</td>
-                      <td className="py-1.5 px-2 text-[#78716C]">1-HR, 4-HR, 1-DAY</td>
-                      <td className="py-1.5 px-2 text-emerald-700">Main &gt; Signal; above 80</td>
-                      <td className="py-1.5 px-2 text-rose-700">Main &lt; Signal; below 20</td>
+                      <td className="py-1.5 px-2 font-semibold text-[#1C1917]">VOL (MA 20)</td>
+                      <td className="py-1.5 px-2 text-[#78716C]">1-HR</td>
+                      <td className="py-1.5 px-2 text-emerald-700">Green Vol &gt; MA(20)</td>
+                      <td className="py-1.5 px-2 text-rose-700">Vol &gt; MA(20)</td>
                     </tr>
                   </tbody>
                 </table>
               </div>
 
               <div className="bg-[#FDF4DC] border border-[#F3DA90] rounded p-2 text-[10px] text-[#845306]">
-                <strong>Why Stoch &gt; 80?</strong> Overbought Stochastic confirms strong breakout momentum extension rather than weak counter-trend chop.
+                <strong>Outlier Volume SL (1-HR):</strong> Chart defaults to <strong>Bars</strong> with Tenkan/Kijun only (cloud &amp; lagging span hidden), BB Basis yellow, Upper/Lower orange, and Vol MA(20) grey.
               </div>
             </div>
           </div>
@@ -847,7 +842,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
         </div>
 
         <div className="bg-white p-3.5 rounded-xl border border-[#E6DDCF] shadow-sm">
-          <span className="text-[11px] text-[#78716C] block font-medium">Full 9/9 Confluence</span>
+          <span className="text-[11px] text-[#78716C] block font-medium">Full 3/3 Signal Match</span>
           <div className="flex items-baseline gap-1 mt-1">
             <span className="text-xl font-bold text-emerald-700 font-mono">{fullConfluenceRowsCount}</span>
             <span className="text-xs text-[#A8A29E] font-mono">/ {activeRows.length} aligned</span>
@@ -952,13 +947,13 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
               </div>
 
               <div className="bg-white border border-[#E6DDCF] p-4 rounded-xl space-y-2 shadow-sm">
-                <span className="text-xs text-[#78716C] font-medium">Multi-Timeframe Alignment</span>
+                <span className="text-xs text-[#78716C] font-medium">Strategy Checklist Alignment</span>
                 <div className="flex items-baseline gap-2">
                   <span className="text-2xl font-black text-[#1C1917]">{fullConfluenceRowsCount} / {activeRows.length}</span>
-                  <span className="text-xs text-[#845306] font-mono font-bold">Full 9/9 Passed</span>
+                  <span className="text-xs text-[#845306] font-mono font-bold">Full Sync Passed</span>
                 </div>
                 <p className="text-[11px] text-[#78716C]">
-                  Ichimoku + CCI(40) &gt; 100 + Stoch(12,3,3) &gt; 80 aligned across 1-HR, 4-HR and Daily timeframes.
+                  Ichimoku T/K vs Mid BB + BB(20,2) Touch + Vol MA(20) checked across tracked timeframes (primary: 15M Gold, 1-HR Stocks).
                 </p>
               </div>
 
@@ -1044,15 +1039,15 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                 {/* 3 Timeframe Columns */}
                 <th className="py-2.5 px-3 border-r border-[#E6DDCF] w-28 text-center bg-[#EFE8DC]">
                   {activeSheetTab === 'STOCKS' ? '1-HR' : '1-MIN'}
-                  <div className="text-[9px] font-normal text-[#78716C] lowercase">ichi • cci • stoch</div>
+                  <div className="text-[9px] font-normal text-[#78716C] lowercase">ichi • bb • vol</div>
                 </th>
                 <th className="py-2.5 px-3 border-r border-[#E6DDCF] w-28 text-center bg-[#EFE8DC]">
                   {activeSheetTab === 'STOCKS' ? '4-HR' : '5-MIN'}
-                  <div className="text-[9px] font-normal text-[#78716C] lowercase">ichi • cci • stoch</div>
+                  <div className="text-[9px] font-normal text-[#78716C] lowercase">ichi • bb • vol</div>
                 </th>
                 <th className="py-2.5 px-3 border-r border-[#E6DDCF] w-28 text-center bg-[#EFE8DC]">
                   {activeSheetTab === 'STOCKS' ? 'DAILY' : '15-MIN'}
-                  <div className="text-[9px] font-normal text-[#78716C] lowercase">ichi • cci • stoch</div>
+                  <div className="text-[9px] font-normal text-[#78716C] lowercase">ichi • bb • vol</div>
                 </th>
                 {/* Date Notes Column Header (Col H: "27-Sep-26") */}
                 <th className="py-2.5 px-4 min-w-[280px] bg-[#FAF7F2] text-[#845306]">
@@ -1120,7 +1115,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                         <button
                           onClick={() => handleToggleCheckbox(row.id, 'tf1', 'ichimoku')}
                           className="inline-flex items-center justify-center p-1 rounded hover:bg-[#F5EFEB] transition-colors"
-                          title="Ichimoku: Tenkan > Kijun; both above cloud"
+                          title="Ichimoku: T & K above Mid BB (BUY) / below Mid BB (SELL)"
                         >
                           {row.tf1.ichimoku ? (
                             <CheckSquare className="w-4 h-4 text-emerald-600" />
@@ -1135,7 +1130,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                         <button
                           onClick={() => handleToggleCheckbox(row.id, 'tf2', 'ichimoku')}
                           className="inline-flex items-center justify-center p-1 rounded hover:bg-[#F5EFEB] transition-colors"
-                          title="Ichimoku: Tenkan > Kijun; both above cloud"
+                          title="Ichimoku: T & K above Mid BB (BUY) / below Mid BB (SELL)"
                         >
                           {row.tf2.ichimoku ? (
                             <CheckSquare className="w-4 h-4 text-emerald-600" />
@@ -1150,7 +1145,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                         <button
                           onClick={() => handleToggleCheckbox(row.id, 'tf3', 'ichimoku')}
                           className="inline-flex items-center justify-center p-1 rounded hover:bg-[#F5EFEB] transition-colors"
-                          title="Ichimoku: Tenkan > Kijun; both above cloud"
+                          title="Ichimoku: T & K above Mid BB (BUY) / below Mid BB (SELL)"
                         >
                           {row.tf3.ichimoku ? (
                             <CheckSquare className="w-4 h-4 text-emerald-600" />
@@ -1189,51 +1184,51 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                       </td>
                     </tr>
 
-                    {/* Subrow 2: Indicator 2 (📊 CCI 40) Checkbox Row */}
+                    {/* Subrow 2: Indicator 2 (🟠 BB Touch) Checkbox Row */}
                     <tr className="bg-[#FDFBF7]/80 text-[#78716C] hover:bg-[#F5EFEB]">
                       <td className="py-0.5 px-3 border-r border-[#EFE8DC] text-[10px] text-[#78716C] font-sans font-semibold">
-                        📊 CCI (40) &gt; 100
+                        🟠 BB Touch (Upper / Lower)
                       </td>
                       <td className="border-r border-[#EFE8DC]"></td>
                       <td className="border-r border-[#EFE8DC]"></td>
                       <td className="border-r border-[#EFE8DC]"></td>
-                      {/* TF1 CCI */}
+                      {/* TF1 BB Touch */}
                       <td className="py-0.5 px-3 border-r border-[#EFE8DC] text-center bg-[#FAF7F2]/60">
                         <button
                           onClick={() => handleToggleCheckbox(row.id, 'tf1', 'cci')}
                           className="inline-flex items-center justify-center p-1 rounded hover:bg-[#F5EFEB] transition-colors"
-                          title="CCI (40) > 100"
+                          title="BB (20,2): Bar touches Upper BB (BUY) / Lower BB (SELL)"
                         >
                           {row.tf1.cci ? (
-                            <CheckSquare className="w-4 h-4 text-sky-600" />
+                            <CheckSquare className="w-4 h-4 text-orange-500" />
                           ) : (
                             <Square className="w-4 h-4 text-[#A8A29E]" />
                           )}
                         </button>
                       </td>
-                      {/* TF2 CCI */}
+                      {/* TF2 BB Touch */}
                       <td className="py-0.5 px-3 border-r border-[#EFE8DC] text-center bg-[#FAF7F2]/60">
                         <button
                           onClick={() => handleToggleCheckbox(row.id, 'tf2', 'cci')}
                           className="inline-flex items-center justify-center p-1 rounded hover:bg-[#F5EFEB] transition-colors"
-                          title="CCI (40) > 100"
+                          title="BB (20,2): Bar touches Upper BB (BUY) / Lower BB (SELL)"
                         >
                           {row.tf2.cci ? (
-                            <CheckSquare className="w-4 h-4 text-sky-600" />
+                            <CheckSquare className="w-4 h-4 text-orange-500" />
                           ) : (
                             <Square className="w-4 h-4 text-[#A8A29E]" />
                           )}
                         </button>
                       </td>
-                      {/* TF3 CCI */}
+                      {/* TF3 BB Touch */}
                       <td className="py-0.5 px-3 border-r border-[#EFE8DC] text-center bg-[#FAF7F2]/60">
                         <button
                           onClick={() => handleToggleCheckbox(row.id, 'tf3', 'cci')}
                           className="inline-flex items-center justify-center p-1 rounded hover:bg-[#F5EFEB] transition-colors"
-                          title="CCI (40) > 100"
+                          title="BB (20,2): Bar touches Upper BB (BUY) / Lower BB (SELL)"
                         >
                           {row.tf3.cci ? (
-                            <CheckSquare className="w-4 h-4 text-sky-600" />
+                            <CheckSquare className="w-4 h-4 text-orange-500" />
                           ) : (
                             <Square className="w-4 h-4 text-[#A8A29E]" />
                           )}
@@ -1241,51 +1236,51 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
                       </td>
                     </tr>
 
-                    {/* Subrow 3: Indicator 3 (⚡ STOCH 12,3,3) Checkbox Row */}
+                    {/* Subrow 3: Indicator 3 (📊 Vol > MA 20) Checkbox Row */}
                     <tr className="bg-[#FDFBF7]/80 text-[#78716C] hover:bg-[#F5EFEB] border-b border-[#EFE8DC]">
                       <td className="py-0.5 px-3 border-r border-[#EFE8DC] text-[10px] text-[#78716C] font-sans font-semibold">
-                        ⚡ Stoch %K &gt; %D &amp; &gt; 80
+                        📊 Vol &gt; MA(20)
                       </td>
                       <td className="border-r border-[#EFE8DC]"></td>
                       <td className="border-r border-[#EFE8DC]"></td>
                       <td className="border-r border-[#EFE8DC]"></td>
-                      {/* TF1 Stoch */}
+                      {/* TF1 Vol MA(20) */}
                       <td className="py-0.5 px-3 border-r border-[#EFE8DC] text-center bg-[#FAF7F2]/60">
                         <button
                           onClick={() => handleToggleCheckbox(row.id, 'tf1', 'stoch')}
                           className="inline-flex items-center justify-center p-1 rounded hover:bg-[#F5EFEB] transition-colors"
-                          title="Stoch (12,3,3) Main > Signal; above 80"
+                          title="Volume: Green Vol > MA(20) (BUY) / Vol > MA(20) (SELL)"
                         >
                           {row.tf1.stoch ? (
-                            <CheckSquare className="w-4 h-4 text-amber-600" />
+                            <CheckSquare className="w-4 h-4 text-slate-600" />
                           ) : (
                             <Square className="w-4 h-4 text-[#A8A29E]" />
                           )}
                         </button>
                       </td>
-                      {/* TF2 Stoch */}
+                      {/* TF2 Vol MA(20) */}
                       <td className="py-0.5 px-3 border-r border-[#EFE8DC] text-center bg-[#FAF7F2]/60">
                         <button
                           onClick={() => handleToggleCheckbox(row.id, 'tf2', 'stoch')}
                           className="inline-flex items-center justify-center p-1 rounded hover:bg-[#F5EFEB] transition-colors"
-                          title="Stoch (12,3,3) Main > Signal; above 80"
+                          title="Volume: Green Vol > MA(20) (BUY) / Vol > MA(20) (SELL)"
                         >
                           {row.tf2.stoch ? (
-                            <CheckSquare className="w-4 h-4 text-amber-600" />
+                            <CheckSquare className="w-4 h-4 text-slate-600" />
                           ) : (
                             <Square className="w-4 h-4 text-[#A8A29E]" />
                           )}
                         </button>
                       </td>
-                      {/* TF3 Stoch */}
+                      {/* TF3 Vol MA(20) */}
                       <td className="py-0.5 px-3 border-r border-[#EFE8DC] text-center bg-[#FAF7F2]/60">
                         <button
                           onClick={() => handleToggleCheckbox(row.id, 'tf3', 'stoch')}
                           className="inline-flex items-center justify-center p-1 rounded hover:bg-[#F5EFEB] transition-colors"
-                          title="Stoch (12,3,3) Main > Signal; above 80"
+                          title="Volume: Green Vol > MA(20) (BUY) / Vol > MA(20) (SELL)"
                         >
                           {row.tf3.stoch ? (
-                            <CheckSquare className="w-4 h-4 text-amber-600" />
+                            <CheckSquare className="w-4 h-4 text-slate-600" />
                           ) : (
                             <Square className="w-4 h-4 text-[#A8A29E]" />
                           )}
@@ -1367,7 +1362,7 @@ export const DailyLogTab: React.FC<DailyLogTabProps> = ({
           </div>
 
           <div className="flex items-center gap-3 text-[#78716C] text-[11px] font-mono">
-            <span>3 checkboxes = ☁️ Ichi, 📊 CCI(40), ⚡ Stoch(12,3,3)</span>
+            <span>3 checkboxes = ☁️ Ichi T/K, 🟠 BB(20,2) Touch, 📊 Vol &gt; MA(20)</span>
           </div>
         </div>
       </div>

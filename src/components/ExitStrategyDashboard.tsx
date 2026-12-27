@@ -135,19 +135,19 @@ export const ExitStrategyDashboard: React.FC<ExitStrategyDashboardProps> = ({
         <div>
           <div className="flex items-center space-x-2">
             <ShieldAlert className="w-5 h-5 text-rose-600" />
-            <h2 className="text-base font-bold text-[#1C1917]">Strict Bearish Exit & Risk Engine</h2>
+            <h2 className="text-base font-bold text-[#1C1917]">Outlier Volume SL &amp; Risk Engine</h2>
             <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-rose-50 text-rose-700 border border-rose-200">
-              Strict 5-Point AND Reversal
+              Outlier Volume SL (15M Gold / 1-HR Stocks)
             </span>
           </div>
           <p className="text-xs text-[#78716C] mt-0.5">
-            Pure trend-riding exit strategy: Positions exit ONLY on fully confirmed 4H bearish reversals (Tenkan &lt; Cloud Bottom, Kijun &lt; Cloud Bottom, Bearish TK Cross, Stoch &lt; 50, CCI &lt; 50, Close outside Cloud).
+            Primary stop-loss triggers on closed-candle opposite-color outlier volume exceeding Vol MA(20) and prior opposite-side volume peaks (Red Vol SL for LONG, Green Vol SL for SHORT), paired with optional Kumo floor, trailing ratchet, take profit, and News Reversal Shield.
           </p>
         </div>
 
         <div className="flex items-center space-x-2">
           <span className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-800 font-mono text-xs font-semibold">
-            {activeRulesCount} of 4 Modules Active
+            {activeRulesCount} of 5 Modules Active
           </span>
           <button
             onClick={() => setShowPseudoCode(!showPseudoCode)}
@@ -165,29 +165,27 @@ export const ExitStrategyDashboard: React.FC<ExitStrategyDashboardProps> = ({
         <div className="bg-[#FFFDF7] border border-[#E6DDCF] rounded-xl p-4 font-mono text-xs text-[#1C1917] space-y-2 shadow-inner">
           <div className="flex items-center justify-between text-[#78716C] border-b border-[#E6DDCF] pb-2 mb-2">
             <span className="font-bold text-[#845306] flex items-center gap-1.5">
-              <Cpu className="w-4 h-4 text-amber-500" /> 4H Closed-Candle Strict Exit Logic (All 5 AND Required)
+              <Cpu className="w-4 h-4 text-amber-500" /> Closed-Candle Outlier Volume SL Logic (15M Gold / 1-HR Stocks)
             </span>
             <span className="text-[11px] text-[#A8A29E]">Evaluates on closed candle [length - 2] to eliminate repainting</span>
           </div>
           <pre className="text-[11px] leading-relaxed text-emerald-800 overflow-x-auto p-2.5 bg-[#FAF7F2] rounded border border-[#E6DDCF]">
-{`// Master 4H Bearish Exit Logic (Strict 5-Point Confluence AND):
-const closedCandle = candles[candles.length - 2];
-const cloudBottom = Math.min(closedCandle.senkouA, closedCandle.senkouB);
+{`// Active Strategy Stop-Loss Logic (Ichimoku + BB 20,2 + Vol MA 20):
+const closedIdx = candles.length - 2;
+const volMetrics = computeVolumeOutlierMetrics(candles, closedIdx, 20);
 
-const isStrictBearishExit = 
-  closedCandle.tenkan < cloudBottom &&    // 1. Price action broke below cloud
-  closedCandle.kijun < cloudBottom &&     // 2. Baseline broke below cloud
-  closedCandle.tenkan < closedCandle.kijun && // 3. Bearish TK Cross active
-  closedCandle.stochK < 50 &&             // 4. Bearish cycle regime
-  closedCandle.cci40 < 50 &&              // 5. Bearish momentum breakdown
-  closedCandle.close < cloudBottom;       // 6. No-Chop: Close definitively below cloud
-
-if (isStrictBearishExit) {
-  triggerExit({ action: 'MARKET_SELL', reason: 'Confirmed 4H Bearish Reversal Confluence' });
+// LONG Stop-Loss: Red candle Vol > Vol MA(20) AND > previous Green Vols
+if (isLong && volMetrics.isRedOutlierSL) {
+  triggerExit({ action: 'MARKET_SELL', reason: 'BUY SL: Red Volume Outlier' });
 }
 
-// Protective Floors & Trailing Profit Ratchets:
-if (currentPrice <= cloudBottom) {
+// SHORT Stop-Loss: Green candle Vol > Vol MA(20) AND > previous Red Vols
+if (!isLong && volMetrics.isGreenOutlierSL) {
+  triggerExit({ action: 'MARKET_SELL', reason: 'SELL SL: Green Volume Outlier' });
+}
+
+// Optional Protective Floors & Trailing Profit Ratchets:
+if (currentPrice < cloudBottom) {
   triggerExit({ action: 'MARKET_SELL', reason: 'Dynamic Kumo Stop Floor Breached' });
 }
 if (trailingActivated && currentPrice <= activeTrailingStopPrice) {
@@ -203,7 +201,7 @@ if (currentPrice >= takeProfitPrice) {
       {/* Grid of 4 Exit Strategy Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         
-        {/* CARD 1: Strict 5-Point Bearish Reversal Confluence */}
+        {/* CARD 1: Outlier Opposite-Color Volume Stop Loss */}
         <div className={`bg-white rounded-xl border p-4 transition-all shadow-sm ${
           momentumExit.enabled ? 'border-rose-300 ring-1 ring-rose-200' : 'border-[#E6DDCF] opacity-70'
         }`}>
@@ -211,16 +209,16 @@ if (currentPrice >= takeProfitPrice) {
             <div>
               <div className="flex items-center space-x-2">
                 <span className="text-[10px] font-bold px-1.5 py-0.5 rounded font-mono bg-rose-50 text-rose-700 border border-rose-200">
-                  PRIMARY RULE: STRICT 5-POINT AND
+                  PRIMARY RULE: OUTLIER VOL SL
                 </span>
-                <span className="text-xs font-mono text-rose-700 font-semibold">BEARISH REVERSAL</span>
+                <span className="text-xs font-mono text-rose-700 font-semibold">VOL MA (20)</span>
               </div>
               <h3 className="font-bold text-sm text-[#1C1917] mt-1 flex items-center gap-1.5">
                 <TrendingDown className="w-4 h-4 text-rose-600" />
-                Confirmed Bearish Reversal Exit
+                Outlier Opposite-Color Volume Stop Loss
               </h3>
               <p className="text-xs text-[#78716C] mt-0.5 leading-normal">
-                Pure trend-riding: Only exits when <strong>ALL 5</strong> bearish conditions trigger on the completed 4H bar: Tenkan &lt; Cloud Bottom, Kijun &lt; Cloud Bottom, Tenkan &lt; Kijun, Stoch &lt; 50, CCI &lt; 50, and Close &lt; Cloud Bottom.
+                Evaluates completed <strong>15M (XAUUSD)</strong> / <strong>1-HR (Stocks)</strong> candles: exits LONG when a <strong>Red candle</strong> volume exceeds Vol MA(20) and prior Green volumes; exits SHORT when a <strong>Green candle</strong> volume exceeds Vol MA(20) and prior Red volumes.
               </p>
             </div>
 
@@ -242,33 +240,23 @@ if (currentPrice >= takeProfitPrice) {
           {momentumExit.enabled && (
             <div className="space-y-3 pt-3 border-t border-[#E6DDCF]">
               <div className="grid grid-cols-2 gap-3 font-mono text-xs">
-                <div>
-                  <label className="text-[#78716C] block mb-1">CCI Cutoff (CCI &lt; X)</label>
-                  <input
-                    type="number"
-                    value={momentumExit.cciThreshold || 50}
-                    onChange={e => updateMomentumExit({ cciThreshold: Number(e.target.value) })}
-                    className="w-full bg-[#FAF7F2] border border-[#E6DDCF] rounded p-1.5 text-[#845306] font-bold"
-                  />
+                <div className="bg-[#FAF7F2] border border-[#E6DDCF] rounded p-2">
+                  <span className="text-[10px] text-[#78716C] block mb-0.5">BUY (LONG) SL</span>
+                  <span className="text-rose-700 font-bold">Red Vol &gt; MA(20) &amp; &gt; Prev Green</span>
                 </div>
-                <div>
-                  <label className="text-[#78716C] block mb-1">Stoch Cutoff (%K &lt; X)</label>
-                  <input
-                    type="number"
-                    value={momentumExit.stochThreshold || 50}
-                    onChange={e => updateMomentumExit({ stochThreshold: Number(e.target.value) })}
-                    className="w-full bg-[#FAF7F2] border border-[#E6DDCF] rounded p-1.5 text-cyan-800 font-bold"
-                  />
+                <div className="bg-[#FAF7F2] border border-[#E6DDCF] rounded p-2">
+                  <span className="text-[10px] text-[#78716C] block mb-0.5">SELL (SHORT) SL</span>
+                  <span className="text-emerald-700 font-bold">Green Vol &gt; MA(20) &amp; &gt; Prev Red</span>
                 </div>
               </div>
 
               <div className="bg-[#FAF7F2] p-2.5 rounded-lg border border-[#E6DDCF] text-xs font-mono text-[#1C1917]">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[#78716C]">Exit Mode:</span>
-                  <span className="text-rose-700 font-bold">Strict AND (All 5 Conditions Required)</span>
+                  <span className="text-[#78716C]">Evaluation Timeframe:</span>
+                  <span className="text-rose-700 font-bold">15M (XAUUSD) · 1-HR (Stocks)</span>
                 </div>
                 <p className="text-[11px] text-[#78716C]">
-                  Prevents premature shakeouts during bull market pullbacks. Exits only on true structural trend reversals.
+                  Triggers strictly on closed candle [length - 2] to detect institutional opposite-side volume spikes without repainting.
                 </p>
               </div>
             </div>
@@ -656,7 +644,7 @@ if (currentPrice >= takeProfitPrice) {
             <h3 className="font-bold text-sm text-[#1C1917]">Live Positions Exit & Stop Status ({positions.length})</h3>
           </div>
           <span className="text-xs text-[#78716C] font-mono">
-            Evaluating {positions.length} open trades with Dynamic Kumo & Strict Reversal rules
+            Evaluating {positions.length} open trades with Outlier Vol SL &amp; Dynamic Kumo rules
           </span>
         </div>
 
