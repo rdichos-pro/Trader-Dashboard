@@ -11,14 +11,15 @@ import {
   ISeriesApi,
   ISeriesMarkersPluginApi,
   LineSeries,
+  LineStyle,
   SeriesMarker,
   Time,
   UTCTimestamp,
 } from 'lightweight-charts';
 import { RefreshCw, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
-import { Candle } from '../types/trading';
+import { Candle, Position } from '../types/trading';
 import { marketDataService } from '../services/marketDataService';
-import { computeVolumeOutlierMetrics, enrichCandlesWithIndicators } from '../utils/indicators';
+import { computeVolumeOutlierMetrics, enrichCandlesWithIndicators, isGoldTicker } from '../utils/indicators';
 import { usePersistedState } from '../utils/usePersistedState';
 
 export interface StrategyChartStyleConfig {
@@ -39,6 +40,7 @@ export interface StrategyChartStyleConfig {
   candleTheme: 'monochrome' | 'classic';
   showSignalMarkers: boolean;
   showOutlierMarkers: boolean;
+  showPositionLines?: boolean;
 }
 
 export const DEFAULT_STRATEGY_CHART_STYLE: StrategyChartStyleConfig = {
@@ -59,16 +61,40 @@ export const DEFAULT_STRATEGY_CHART_STYLE: StrategyChartStyleConfig = {
   candleTheme: 'monochrome',
   showSignalMarkers: true,
   showOutlierMarkers: false,
+  showPositionLines: true,
 };
 
 export interface StrategyChartWidgetProps {
   symbol: string;
   interval?: string; // '1', '5', '15', '30', '60', '240', 'D', 'W'
   candles?: Candle[];
+  positions?: Position[];
   containerHeight?: string | number;
   height?: string | number;
   className?: string;
 }
+
+const normalizeTicker = (sym: string): string => {
+  const cleaned = String(sym || '')
+    .toUpperCase()
+    .replace(/^[A-Z0-9_]+:/, '')
+    .replace(/\//g, '')
+    .trim();
+  if (
+    isGoldTicker(cleaned) ||
+    cleaned === 'XAUUSD' ||
+    cleaned === 'XAUUSDT' ||
+    cleaned === 'GC=F' ||
+    cleaned === 'PAXGUSDT'
+  ) {
+    return 'XAUUSD';
+  }
+  return cleaned;
+};
+
+const toDateKey = (unixSec: number): string => {
+  return new Date(unixSec * 1000).toISOString().slice(0, 10);
+};
 
 const getRangeForInterval = (interval: string): '1D' | '5D' | '1M' | '3M' | '6M' | '1Y' => {
   switch (interval) {
@@ -154,6 +180,7 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
   symbol,
   interval = '60',
   candles: externalCandles,
+  positions = [],
   containerHeight = '560px',
   height,
   className = '',
@@ -174,35 +201,48 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [hoverBar, setHoverBar] = useState<EnrichedChartBar | null>(null);
 
+  const requestIdRef = useRef(0);
+
   const loadCandles = async (force = false) => {
     if (!symbol) return;
+    const reqId = ++requestIdRef.current;
     setIsLoading(true);
     try {
       const range = getRangeForInterval(interval);
-      const resolution: '1' | '5' | '15' | '30' | '60' | '240' | 'D' =
-        interval === '1' ||
-        interval === '5' ||
-        interval === '15' ||
-        interval === '30' ||
-        interval === '60' ||
-        interval === '240' ||
-        interval === 'D'
-          ? interval
-          : '60';
-      const data = await marketDataService.getCandles(symbol, range, resolution, force);
-      if (Array.isArray(data) && data.length > 0) {
+      let data: Candle[];
+      if (interval === '3') {
+        const raw1m = await marketDataService.getCandles(symbol, range, '1', force);
+        data = raw1m.length > 0 ? marketDataService.aggregateCandles(raw1m, 3) : [];
+      } else {
+        const resolution: '1' | '5' | '15' | '30' | '60' | '240' | 'D' =
+          interval === '1' ||
+          interval === '5' ||
+          interval === '15' ||
+          interval === '30' ||
+          interval === '60' ||
+          interval === '240' ||
+          interval === 'D'
+            ? interval
+            : '60';
+        data = await marketDataService.getCandles(symbol, range, resolution, force);
+      }
+      if (reqId === requestIdRef.current && Array.isArray(data) && data.length > 0) {
         setFetchedCandles(data);
       }
     } catch (err) {
       console.warn(`StrategyChartWidget: failed to fetch candles for ${symbol} (${interval})`, err);
     } finally {
-      setIsLoading(false);
+      if (reqId === requestIdRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     if (externalCandles && externalCandles.length > 0) {
+      requestIdRef.current += 1;
       setFetchedCandles(externalCandles);
+      setIsLoading(false);
       return;
     }
     loadCandles(false);
@@ -293,6 +333,13 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
     barsByTimeRef.current = map;
   }, [enrichedBars]);
 
+  // Filter open positions matching the active chart symbol
+  const matchingPositions = useMemo<Position[]>(() => {
+    const target = normalizeTicker(symbol);
+    if (!target || !Array.isArray(positions)) return [];
+    return positions.filter(p => p.status !== 'CLOSED' && normalizeTicker(p.ticker) === target);
+  }, [positions, symbol]);
+
   // Create & update chart whenever bars or style settings change
   useEffect(() => {
     const container = chartContainerRef.current;
@@ -341,6 +388,47 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
     chartRef.current = chart;
 
     // 1. Price Series: OHLC Bars (default) or Candlesticks
+    // Include nearby open position levels (Entry / SL / TP) in autoscale so lines never clip off-screen
+    const showPositions = styleConfig.showPositionLines !== false;
+    const positionLevelsToScale: number[] = [];
+    if (showPositions && matchingPositions.length > 0) {
+      for (const pos of matchingPositions) {
+        const entry = Number(pos.entryPrice);
+        const sl = Number(pos.stopLossPrice);
+        const tp = Number(pos.takeProfitPrice);
+        if (Number.isFinite(entry) && entry > 0) positionLevelsToScale.push(entry);
+        if (Number.isFinite(sl) && sl > 0) positionLevelsToScale.push(sl);
+        if (Number.isFinite(tp) && tp > 0) positionLevelsToScale.push(tp);
+      }
+    }
+
+    const positionAutoscaleProvider = (
+      baseImplementation: () => { priceRange: { minValue: number; maxValue: number } | null; margins?: { above: number; below: number } } | null
+    ) => {
+      const res = baseImplementation();
+      if (!res || !res.priceRange || positionLevelsToScale.length === 0) return res;
+      let { minValue, maxValue } = res.priceRange;
+      const mid = (minValue + maxValue) / 2;
+      if (mid <= 0) return res;
+      // Only expand axis for realistic nearby levels (±35% of current price) so stale/extreme prices don't squash bars
+      const minAllowed = mid * 0.65;
+      const maxAllowed = mid * 1.35;
+      for (const level of positionLevelsToScale) {
+        if (level >= minAllowed && level <= maxAllowed) {
+          if (level < minValue) minValue = level;
+          if (level > maxValue) maxValue = level;
+        }
+      }
+      const pad = (maxValue - minValue) * 0.04;
+      return {
+        ...res,
+        priceRange: {
+          minValue: minValue - pad,
+          maxValue: maxValue + pad,
+        },
+      };
+    };
+
     const upColor = styleConfig.candleTheme === 'classic' ? '#22C55E' : '#D1D5DB';
     const downColor = styleConfig.candleTheme === 'classic' ? '#EF4444' : '#6B7280';
     const useBars = (styleConfig.chartType ?? 'bars') === 'bars';
@@ -350,6 +438,7 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
           downColor,
           openVisible: true,
           thinBars: false,
+          autoscaleInfoProvider: positionAutoscaleProvider,
         })
       : chart.addSeries(CandlestickSeries, {
           upColor,
@@ -358,6 +447,7 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
           borderDownColor: downColor,
           wickUpColor: upColor,
           wickDownColor: downColor,
+          autoscaleInfoProvider: positionAutoscaleProvider,
         });
     priceSeriesRef.current = priceSeries;
     priceSeries.setData(
@@ -532,8 +622,57 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
       );
     }
 
-    // 5. Strategy Signal & Outlier SL markers
-    if (styleConfig.showSignalMarkers || styleConfig.showOutlierMarkers) {
+    // 5. Logged Position Price Lines (Entry, SL, TP)
+    if (showPositions && matchingPositions.length > 0) {
+      for (const pos of matchingPositions) {
+        const isLong = pos.type === 'LONG';
+        const entry = Number(pos.entryPrice);
+        const sl = Number(pos.stopLossPrice);
+        const tp = Number(pos.takeProfitPrice);
+        const qty = Number(pos.quantity);
+        const qtyLabel = Number.isFinite(qty) ? (Number.isInteger(qty) ? String(qty) : qty.toFixed(2)) : '';
+
+        if (Number.isFinite(entry) && entry > 0) {
+          priceSeries.createPriceLine({
+            price: entry,
+            color: isLong ? '#38BDF8' : '#FB923C',
+            lineWidth: 2,
+            lineStyle: LineStyle.Solid,
+            axisLabelVisible: true,
+            title: `${pos.type} ${qtyLabel} @ ${formatPrice(entry)}`.trim(),
+          });
+        }
+
+        if (Number.isFinite(sl) && sl > 0) {
+          priceSeries.createPriceLine({
+            price: sl,
+            color: '#F43F5E',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: pos.stopLossType === 'TRAILING' ? 'TRAIL SL' : 'SL',
+          });
+        }
+
+        if (Number.isFinite(tp) && tp > 0) {
+          priceSeries.createPriceLine({
+            price: tp,
+            color: '#10B981',
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: 'TP',
+          });
+        }
+      }
+    }
+
+    // 6. Strategy Signal, Outlier SL & Entry markers
+    if (
+      styleConfig.showSignalMarkers ||
+      styleConfig.showOutlierMarkers ||
+      (showPositions && matchingPositions.length > 0)
+    ) {
       const markers: SeriesMarker<Time>[] = [];
       for (const b of enrichedBars) {
         if (styleConfig.showSignalMarkers && b.isBuy) {
@@ -572,6 +711,46 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
           });
         }
       }
+
+      // Add Entry date pin on the nearest bar if entry date matches loaded chart range or calendar day
+      if (showPositions && matchingPositions.length > 0 && enrichedBars.length > 0) {
+        const minTime = Number(enrichedBars[0].time);
+        const maxTime = Number(enrichedBars[enrichedBars.length - 1].time);
+        for (const pos of matchingPositions) {
+          const entry = Number(pos.entryPrice);
+          const entryUnix = parseCandleTimeToUnix(pos.entryDate);
+          if (entryUnix === null || !Number.isFinite(entry) || entry <= 0) continue;
+
+          const entryDateKey = String(pos.entryDate || '').slice(0, 10);
+          let nearest: EnrichedChartBar | null = null;
+
+          if (entryUnix >= minTime && entryUnix <= maxTime) {
+            nearest = enrichedBars[0];
+            let bestDiff = Math.abs(Number(nearest.time) - entryUnix);
+            for (const b of enrichedBars) {
+              const diff = Math.abs(Number(b.time) - entryUnix);
+              if (diff < bestDiff) {
+                bestDiff = diff;
+                nearest = b;
+              }
+            }
+          } else if (/^\d{4}-\d{2}-\d{2}$/.test(entryDateKey)) {
+            // Handle timezone offset where entryDate is same calendar day as loaded intraday bars
+            nearest = enrichedBars.find(b => toDateKey(Number(b.time)) === entryDateKey) || null;
+          }
+
+          if (!nearest) continue;
+          markers.push({
+            time: nearest.time,
+            position: pos.type === 'LONG' ? 'belowBar' : 'aboveBar',
+            color: pos.type === 'LONG' ? '#38BDF8' : '#FB923C',
+            shape: 'circle',
+            text: `${pos.type} @ ${formatPrice(entry)}`,
+          });
+        }
+        markers.sort((a, b) => Number(a.time) - Number(b.time));
+      }
+
       markersPluginRef.current = createSeriesMarkers(priceSeries, markers);
     }
 
@@ -612,7 +791,7 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
       priceSeriesRef.current = null;
       markersPluginRef.current = null;
     };
-  }, [enrichedBars, styleConfig, interval]);
+  }, [enrichedBars, styleConfig, interval, matchingPositions]);
 
   const activeBar = hoverBar || (enrichedBars.length > 0 ? enrichedBars[enrichedBars.length - 1] : null);
 
@@ -690,6 +869,51 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Logged Position Summary Strip (when symbol has open position(s)) */}
+      {styleConfig.showPositionLines !== false && matchingPositions.length > 0 && (
+        <div className="px-3 py-1.5 bg-[#0F172A] border-b border-slate-800 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono shrink-0 z-10">
+          {matchingPositions.map(pos => {
+            const isLong = pos.type === 'LONG';
+            const lastBarClose = enrichedBars.length > 0 ? enrichedBars[enrichedBars.length - 1].close : pos.currentPrice;
+            const livePrice = Number.isFinite(pos.currentPrice) && pos.currentPrice > 0 ? pos.currentPrice : lastBarClose;
+            const diff = isLong ? livePrice - pos.entryPrice : pos.entryPrice - livePrice;
+            const pnlDollars = diff * pos.quantity;
+            const pnlPct = pos.entryPrice > 0 ? (diff / pos.entryPrice) * 100 : 0;
+            const isProfit = pnlDollars >= 0;
+            return (
+              <div key={pos.id} className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`px-1.5 py-0.5 rounded font-bold text-[10px] border ${
+                    isLong
+                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/40'
+                      : 'bg-orange-500/15 text-orange-300 border-orange-500/40'
+                  }`}
+                >
+                  {pos.type} {Number.isInteger(pos.quantity) ? pos.quantity : pos.quantity.toFixed(2)}
+                </span>
+                <span className="text-sky-300">
+                  Entry: <strong className="text-white">{formatPrice(pos.entryPrice)}</strong>
+                </span>
+                {pos.stopLossPrice > 0 && (
+                  <span className="text-rose-400">
+                    SL: <strong>{formatPrice(pos.stopLossPrice)}</strong>
+                  </span>
+                )}
+                {pos.takeProfitPrice > 0 && (
+                  <span className="text-emerald-400">
+                    TP: <strong>{formatPrice(pos.takeProfitPrice)}</strong>
+                  </span>
+                )}
+                <span className={`font-bold ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                  {isProfit ? '+' : '-'}${Math.abs(pnlDollars).toFixed(2)} ({isProfit ? '+' : ''}
+                  {pnlPct.toFixed(2)}%)
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Collapsible Persistent Style Settings Drawer */}
       {showSettings && (
@@ -874,7 +1098,7 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
                 </button>
               </div>
             </div>
-            <div className="flex items-center gap-3 text-[11px] text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
               <label className="flex items-center gap-1">
                 <input
                   type="checkbox"
@@ -890,6 +1114,14 @@ export const StrategyChartWidget: React.FC<StrategyChartWidgetProps> = ({
                   onChange={e => updateStyle('showOutlierMarkers', e.target.checked)}
                 />
                 Outlier SL Pins
+              </label>
+              <label className="flex items-center gap-1 text-sky-300">
+                <input
+                  type="checkbox"
+                  checked={styleConfig.showPositionLines !== false}
+                  onChange={e => updateStyle('showPositionLines', e.target.checked)}
+                />
+                Open Position Lines (Entry/SL/TP)
               </label>
             </div>
           </div>

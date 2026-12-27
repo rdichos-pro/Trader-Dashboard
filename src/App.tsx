@@ -912,8 +912,9 @@ export default function App() {
     setNews([item, ...news]);
   };
 
-  // Find user's active position in selected symbol for chart overlay
-  const userPositionForSelected = positions.find(p => p.ticker === selectedSymbol);
+  // Find user's active position in selected symbol for chart overlay (matches active LIVE/PAPER mode)
+  const activeOpenPositions = tradingMode === 'LIVE' ? positions : paperAccount.positions;
+  const userPositionForSelected = activeOpenPositions.find(p => p.ticker === selectedSymbol);
 
   // Total exit alerts count across all open positions
   const exitAlertsCount = positions.reduce((sum, p) => sum + p.exitFlags.length, 0);
@@ -1001,7 +1002,7 @@ export default function App() {
             onExecutePaperOrder={handleExecutePaperOrder}
             onNavigateToTab={setActiveTab}
             paperAccount={paperAccount}
-            openPositions={positions}
+            openPositions={activeOpenPositions}
           />
         )}
 
@@ -1078,7 +1079,7 @@ export default function App() {
             userPosition={userPositionForSelected}
             onOpenNewPositionWithTicker={handleOpenNewPositionWithTicker}
             watchlistSymbols={watchlistSymbols}
-            openPositions={positions}
+            openPositions={activeOpenPositions}
           />
         )}
 

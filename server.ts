@@ -259,6 +259,8 @@ app.get('/api/market/candles/:ticker', async (req, res) => {
 
   // 1. Dedicated Real-Time Continuous Spot Gold Candlestick Provider (XAUUSD / GOLD)
   if (isXAU) {
+    const is1m = resolution === '1';
+    const is3m = resolution === '3';
     const is5m = resolution === '5';
     const is15m = resolution === '15';
     const is30m = resolution === '30';
@@ -266,8 +268,11 @@ app.get('/api/market/candles/:ticker', async (req, res) => {
     const is4H = resolution === '240';
     const isD = resolution === 'D';
 
-    let bybitInterval = '5';
-    if (is15m) bybitInterval = '15';
+    let bybitInterval = '15';
+    if (is1m) bybitInterval = '1';
+    else if (is3m) bybitInterval = '3';
+    else if (is5m) bybitInterval = '5';
+    else if (is15m) bybitInterval = '15';
     else if (is30m) bybitInterval = '30';
     else if (is60m) bybitInterval = '60';
     else if (is4H) bybitInterval = '240';
@@ -301,7 +306,7 @@ app.get('/api/market/candles/:ticker', async (req, res) => {
             v: rawBars.map((b: { v: number }) => b.v),
             source: 'LIVE_BYBIT_SPOT',
           };
-          const ttl = (is5m || is15m || is30m) ? 10 : 120; // 10s for active 5m/15m/30m daytrade scalping
+          const ttl = (is1m || is3m || is5m || is15m || is30m) ? 10 : 120; // 10s for active intraday scalping
           setCached(cacheKey, formatted, ttl);
           return res.json(formatted);
         }
@@ -312,8 +317,11 @@ app.get('/api/market/candles/:ticker', async (req, res) => {
 
     // 1b. Fallback: Binance PAXGUSDT (1 physical troy ounce gold)
     try {
-      let binanceInterval = '5m';
-      if (is15m) binanceInterval = '15m';
+      let binanceInterval = '15m';
+      if (is1m) binanceInterval = '1m';
+      else if (is3m) binanceInterval = '3m';
+      else if (is5m) binanceInterval = '5m';
+      else if (is15m) binanceInterval = '15m';
       else if (is30m) binanceInterval = '30m';
       else if (is60m) binanceInterval = '1h';
       else if (is4H) binanceInterval = '4h';
@@ -344,7 +352,7 @@ app.get('/api/market/candles/:ticker', async (req, res) => {
             v: rawBars.map((b: { v: number }) => b.v),
             source: 'LIVE_BINANCE_PAXG',
           };
-          const ttl = (is5m || is15m) ? 10 : 120;
+          const ttl = (is1m || is3m || is5m || is15m || is30m) ? 10 : 120;
           setCached(cacheKey, formatted, ttl);
           return res.json(formatted);
         }
@@ -481,18 +489,27 @@ app.get('/api/market/candles/:ticker', async (req, res) => {
   try {
     const isXAU = ticker === 'XAUUSD' || ticker === 'GOLD';
     const yTicker = isXAU ? 'GC=F' : ticker.replace('.', '-');
+    const is1m = resolution === '1';
+    const is3m = resolution === '3';
     const is5m = resolution === '5';
     const is15m = resolution === '15';
+    const is30m = resolution === '30';
     const is4H = resolution === '240';
     const is60m = resolution === '60';
 
     let range = '1y';
     let interval = '1d';
-    if (is5m) {
+    if (is1m || is3m) {
+      interval = '1m';
+      range = '1d';
+    } else if (is5m) {
       interval = '5m';
       range = '5d';
     } else if (is15m) {
       interval = '15m';
+      range = '30d';
+    } else if (is30m) {
+      interval = '30m';
       range = '30d';
     } else if (is4H || is60m) {
       interval = '60m';

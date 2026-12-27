@@ -735,6 +735,7 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
               symbol={selectedSymbol}
               interval={activeInterval}
               candles={activeInterval === (isGold ? '15' : '60') && candles && candles.length > 0 ? candles : undefined}
+              positions={openPositions}
               containerHeight={chartHeight}
             />
           ) : (
@@ -805,6 +806,7 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
               <StrategyChartWidget
                 symbol={selectedSymbol}
                 interval={activeInterval}
+                positions={openPositions}
                 containerHeight="520px"
               />
             ) : (
@@ -902,6 +904,7 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
               <StrategyChartWidget
                 symbol={secondSymbol}
                 interval={secondInterval}
+                positions={openPositions}
                 containerHeight="520px"
               />
             ) : (
@@ -968,6 +971,7 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
               <StrategyChartWidget
                 symbol={selectedSymbol}
                 interval={activeInterval}
+                positions={openPositions}
                 containerHeight="680px"
               />
             ) : (
@@ -1039,6 +1043,7 @@ export const ChartStudioTab: React.FC<ChartStudioTabProps> = ({
               <StrategyChartWidget
                 symbol={secondSymbol}
                 interval={secondInterval}
+                positions={openPositions}
                 containerHeight="680px"
               />
             ) : (

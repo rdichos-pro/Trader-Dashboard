@@ -2277,6 +2277,7 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                         ? candles1d
                         : undefined
                     }
+                    positions={openPositions}
                     height="100%"
                   />
                 ) : (
@@ -2335,6 +2336,7 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                     <StrategyChartWidget
                       symbol="XAUUSD"
                       interval={chartIntervalTop}
+                      positions={openPositions}
                       containerHeight="500px"
                     />
                   ) : (
@@ -2389,6 +2391,7 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                     <StrategyChartWidget
                       symbol="XAUUSD"
                       interval={chartIntervalBottom}
+                      positions={openPositions}
                       containerHeight="500px"
                     />
                   ) : (
@@ -2434,6 +2437,7 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                     <StrategyChartWidget
                       symbol="XAUUSD"
                       interval={chartIntervalTop}
+                      positions={openPositions}
                       containerHeight="640px"
                     />
                   ) : (
@@ -2474,6 +2478,7 @@ export const XauusdDaytradeTab: React.FC<XauusdDaytradeTabProps> = ({
                     <StrategyChartWidget
                       symbol="XAUUSD"
                       interval={chartIntervalBottom}
+                      positions={openPositions}
                       containerHeight="640px"
                     />
                   ) : (
